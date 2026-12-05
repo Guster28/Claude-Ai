@@ -13,9 +13,11 @@ import {
   readFailureError,
 } from "../resources/index.js";
 import {
+  decodeLimit,
   malformedInput,
   parseFailureFromCause,
 } from "../domain/parseFailure.js";
+import { parseLimitConstraint } from "../domain/parseFailureAnalysisError.js";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isSelectedRegularFileError } from "../filesystem/RegularFile.js";
 import {
@@ -375,12 +377,19 @@ function finishMetadata(
       NATIVE_COMMAND_OUTPUT_BUDGET_BYTES,
     ) > NATIVE_COMMAND_OUTPUT_BUDGET_BYTES
   )
-    throw new AnalysisResourceConstraintError(
+    throw parseLimitConstraint(
       OPERATION,
       "capacity",
-      `Apple static metadata exceeds the ${NATIVE_COMMAND_OUTPUT_BUDGET_BYTES}-byte output allowance.`,
-      { max_output_bytes: NATIVE_COMMAND_OUTPUT_BUDGET_BYTES },
+      decodeLimit(
+        "macho",
+        `Apple static metadata exceeds the ${NATIVE_COMMAND_OUTPUT_BUDGET_BYTES}-byte output allowance.`,
+        {
+          name: "apple-metadata-output-bytes",
+          maximum: NATIVE_COMMAND_OUTPUT_BUDGET_BYTES,
+        },
+      ),
       {
+        legacyMaximumKey: "max_output_bytes",
         retryable: false,
         measuredExhaustion: true,
         remediationAction:
