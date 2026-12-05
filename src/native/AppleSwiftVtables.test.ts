@@ -5,7 +5,10 @@ import {
 import { describe, expect, it } from "vitest";
 
 import { objcSwiftMetadataSchema } from "../domain/native/objcSwiftMetadata.js";
-import { pushDispatchCoverage } from "./AppleDispatchCoverage.js";
+import {
+  createAppleDiagnosticBudget,
+  pushDispatchCoverage,
+} from "./AppleDispatchCoverage.js";
 import { decodeAppleDispatchMetadata } from "./AppleDispatchMetadata.fixture.js";
 import { createSwiftClassVtableDecoder } from "./AppleSwiftVtables.js";
 import {
@@ -281,6 +284,7 @@ it("counts examined slots and reports an unresolved async slot", () => {
 
   pushDispatchCoverage({
     result,
+    diagnostic: createAppleDiagnosticBudget(),
     failures: [],
     categoryIssues: [],
     examined: 0,
@@ -517,6 +521,7 @@ describe("Swift vtable coverage facts: unsupported pointer fixup coverage", () =
     const result = objcSwiftMetadataSchema.parse({ db_save_result: null });
     pushDispatchCoverage({
       result,
+      diagnostic: createAppleDiagnosticBudget(),
       failures: [],
       categoryIssues: [],
       examined: 0,
