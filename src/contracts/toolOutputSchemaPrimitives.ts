@@ -758,6 +758,7 @@ export const objcClassDiscoveryOutput = evidenceResultOf(
       }),
     ),
     identity_coverage: objcClassDiscoveryCoverageSchema,
+    metadata_error: jsonObjectSchema.optional(),
     file_declared_classes: z
       .array(
         z.strictObject({
@@ -768,6 +769,7 @@ export const objcClassDiscoveryOutput = evidenceResultOf(
       .optional(),
     class_list_coverage: objcClassDiscoveryCoverageSchema
       .extend({
+        total_slots: z.int().nonnegative().optional(),
         examined: z.int().nonnegative().optional(),
         decoded: z.int().nonnegative().optional(),
       })
