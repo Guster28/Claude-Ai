@@ -18,6 +18,9 @@ import {
   kaxPayload,
   peRdataCarrier,
 } from "../../src/artifacts/nuitka/Nuitka.fixture.js";
+import { artifactInspectionResultSchema } from "../../src/domain/artifactInspection.js";
+import { artifactInventoryResultSchema } from "../../src/domain/artifactGraph.js";
+import { parseEvidence } from "../../src/domain/evidence.js";
 
 cliTest(
   "keeps Nuitka version strings and plain executables unclassified as native formats",
@@ -85,11 +88,11 @@ cliTest(
     );
     // The root is the recognized Nuitka carrier; the admitted reader lists
     // the members declared by the confirmed KAX/KAY payload.
-    expect(inventory.occurrences.map((row) => row.logical_path)).toEqual([
-      ".",
-      "hello.bin",
-      "lib.so",
-    ]);
+    expect(
+      inventory.occurrences.map(
+        (row: { readonly logical_path: string }) => row.logical_path,
+      ),
+    ).toEqual([".", "hello.bin", "lib.so"]);
     expect(inventory.occurrences[0]?.artifact_format).toBe("nuitka");
     expect(inventory.coverage).toMatchObject({
       scope: "container-entries",

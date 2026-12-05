@@ -8,7 +8,7 @@
 import type { ParseFailureKind } from "../parseFailure.js";
 import type { NuitkaMemberCheckFact } from "./nuitkaFacts.js";
 
-export interface NuitkaPartialMemberFact {
+export type NuitkaPartialMemberFact = {
   readonly entry_index: number;
   readonly source_name: string;
   readonly source_name_hex: string;
@@ -25,9 +25,9 @@ export interface NuitkaPartialMemberFact {
     | "kay-stream"
     | "kay-per-file";
   readonly relative_offset: number | null;
-}
+};
 
-export interface NuitkaPartialObservation {
+export type NuitkaPartialObservation = {
   readonly kind: "nuitka-partial-observation";
   readonly phase: "inventory" | "extraction";
   readonly layout_family: "kax-kay-stream" | "toc" | null;
@@ -54,4 +54,4 @@ export interface NuitkaPartialObservation {
   };
   readonly coverage: "unknown";
   readonly limitations: readonly string[];
-}
+};

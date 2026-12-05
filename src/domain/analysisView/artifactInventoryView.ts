@@ -556,7 +556,7 @@ export const projectArtifactInventoryView = (
       inventory.nodes.length +
       inventory.occurrences.length +
       inventory.edges.length;
-const nuitka = nuitkaSummaryCounts(inventory, rootMetadata);
+    const nuitka = nuitkaSummaryCounts(inventory, rootMetadata);
     return completeSummaryView(
       shared,
       view,
@@ -638,7 +638,7 @@ const nuitka = nuitkaSummaryCounts(inventory, rootMetadata);
       );
     return inventoryPage({ rows: [...page.items], total: page.total });
   }
-const owner = byteBoundedItemsPageOwner(
+  const owner = byteBoundedItemsPageOwner(
     parent.evidenceId,
     view.collection,
     pageContext,
