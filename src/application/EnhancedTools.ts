@@ -301,11 +301,23 @@ export class EnhancedTools {
     );
     if (!inventory.ok) return inventory;
     const namesExecution = inventory.value.execution;
+    const nameSubject = namesExecution.subject;
+    const isMacho =
+      nameSubject !== null &&
+      nameSubject !== undefined &&
+      isMachOFormat(nameSubject.format);
+    const unknownClassList = (reason: string) =>
+      isMacho
+        ? {
+            file_declared_classes: [],
+            class_list_coverage: { status: "unknown" as const, reason },
+          }
+        : {};
     const candidates = selectObjcClassCandidates(
       addressedNames(inventory.value.fact),
       pattern,
     );
-    if (candidates.length === 0)
+    if (candidates.length === 0 && !isMacho)
       return ok(
         projectObjcClassCandidates(candidates, {
           bindings: [],
@@ -327,21 +339,21 @@ export class EnhancedTools {
     if (!bindingsExecution.ok) {
       if (!permitsCapabilityFallback(bindingsExecution.error))
         return bindingsExecution;
-      return ok(
-        projectObjcClassCandidates(candidates, {
+      return ok({
+        ...projectObjcClassCandidates(candidates, {
           bindings: [],
-          coverage: {
-            status: "unknown",
-            reason: bindingsExecution.error.reason,
-          },
+          coverage:
+            candidates.length === 0
+              ? { status: "not_applicable", reason: null }
+              : { status: "unknown", reason: bindingsExecution.error.reason },
         }),
-      );
+        ...unknownClassList(bindingsExecution.error.reason),
+      });
     }
 
     const native = nativeDispatchMetadataResultSchema.safeParse(
       bindingsExecution.value.result,
     );
-    const nameSubject = namesExecution.subject;
     const bindingSubject = bindingsExecution.value.subject;
     const namesSelection = profileMachoTargetSelection(
       namesExecution.analysisProfile,
@@ -349,6 +361,67 @@ export class EnhancedTools {
     const nativeSelection = native.success
       ? native.data.result.target_selection
       : undefined;
+    const classList = (() => {
+      if (!isMacho) return {};
+      if (
+        !native.success ||
+        bindingSubject == null ||
+        nameSubject.architecture === undefined ||
+        nativeSelection === undefined ||
+        bindingSubject.sha256 !== nameSubject.sha256 ||
+        bindingSubject.architecture !== nameSubject.architecture ||
+        bindingSubject.format !== nameSubject.format ||
+        native.data.target_sha256 !== nameSubject.sha256 ||
+        native.data.target_architecture !== nameSubject.architecture ||
+        native.data.provider.id !== bindingsExecution.value.provider.id ||
+        !machoTargetSelectionMatchesArchitecture(
+          nativeSelection,
+          nameSubject.architecture,
+        ) ||
+        !machoTargetSelectionMatchesFormat(
+          nativeSelection,
+          nameSubject.format,
+        ) ||
+        (namesSelection !== undefined &&
+          !sameMachoTargetSelection(namesSelection, nativeSelection))
+      )
+        return unknownClassList(
+          "The class-list reader did not prove the same Mach-O target and slice.",
+        );
+      const coverage = native.data.result.coverage.find(
+        ({ facet }) => facet === "objc_class_list",
+      );
+      if (coverage === undefined)
+        return unknownClassList(
+          "The metadata reader reported no class-list coverage.",
+        );
+      const { facet: _facet, ...class_list_coverage } = coverage;
+      return {
+        class_list_coverage,
+        file_declared_classes: native.data.result.objc_classes.flatMap(
+          (entry) =>
+            entry.is_meta_class === false &&
+            entry.decode?.status === "decoded" &&
+            entry.name.includes(pattern) &&
+            entry.location?.address != null
+              ? [
+                  {
+                    name: entry.name,
+                    file_declared_address: entry.location.address,
+                  },
+                ]
+              : [],
+        ),
+      };
+    })();
+    if (candidates.length === 0)
+      return ok({
+        ...projectObjcClassCandidates(candidates, {
+          bindings: [],
+          coverage: { status: "not_applicable", reason: null },
+        }),
+        ...classList,
+      });
     if (
       !native.success ||
       nameSubject === null ||
@@ -382,8 +455,8 @@ export class EnhancedTools {
       native.data.result.objc_class_import_bindings === undefined ||
       native.data.result.objc_class_import_binding_coverage === undefined
     )
-      return ok(
-        projectObjcClassCandidates(candidates, {
+      return ok({
+        ...projectObjcClassCandidates(candidates, {
           bindings: [],
           coverage: {
             status: "unknown",
@@ -391,7 +464,8 @@ export class EnhancedTools {
               "Native class-import facts did not prove matching artifact, architecture, and complete producer identity.",
           },
         }),
-      );
+        ...classList,
+      });
 
     const coverage = native.data.result.objc_class_import_binding_coverage;
     const inventoryLimitations = namesExecution.limitations;
@@ -402,8 +476,8 @@ export class EnhancedTools {
     ]
       .filter((reason): reason is string => reason !== null)
       .join("; ");
-    return ok(
-      projectObjcClassCandidates(candidates, {
+    return ok({
+      ...projectObjcClassCandidates(candidates, {
         bindings: native.data.result.objc_class_import_bindings,
         coverage: {
           status:
@@ -415,7 +489,8 @@ export class EnhancedTools {
           reason: coverageReason.length === 0 ? null : coverageReason,
         },
       }),
-    );
+      ...classList,
+    });
   }
 
   async #objcProtocols(signal?: AbortSignal): EnhancedResult {
