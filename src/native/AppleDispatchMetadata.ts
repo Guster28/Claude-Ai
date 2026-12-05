@@ -1,4 +1,6 @@
-import { decodeStrictUtf8 } from "../domain/strictUtf8.js";
+import { createAppleMetadataStringBudget } from "./AppleMetadataStringBudget.js";
+import { jsonValueByteLength } from "../domain/jsonValueByteLength.js";
+import { NATIVE_COMMAND_OUTPUT_BUDGET_BYTES } from "../domain/native/nativeCommandOutput.js";
 import {
   readerIntegrityFailure,
   artifactFileCancellationError,
@@ -48,6 +50,7 @@ import { parsePointerFixupsSteps } from "../domain/apple/appleMachoFixups.js";
 import {
   BinaryFormatFailure,
   BinaryReader,
+  binaryStringReadLimit,
 } from "../domain/binaryContainer.js";
 import { parseMachoLayout } from "../domain/apple/appleMachoSelection.js";
 import {
@@ -162,19 +165,24 @@ export function* decodeAppleDispatchMetadataSteps(
       artifact_sha256: provenance.sha256,
     },
   ];
-  const string = (address: bigint) => {
+  const readCString = (address: bigint, maximumBytes?: number): Buffer => {
     const start = offset(address);
+    const limit =
+      maximumBytes === undefined ? 4096 : Math.min(4096, maximumBytes);
     let end = start;
-    while (end < bytes.length && end - start < 4096 && bytes[end] !== 0) end++;
+    while (end < bytes.length && end - start < limit && bytes[end] !== 0) end++;
     if (end === bytes.length || end - start >= 4096)
       throw malformedInput(
         "macho",
         "Unterminated or oversized metadata string",
       );
+    if (maximumBytes !== undefined && bytes[end] !== 0)
+      throw binaryStringReadLimit(maximumBytes);
     offset(address, end - start + 1);
-    // A metadata C string owns every code point, including an initial U+FEFF.
-    return decodeStrictUtf8(bytes.subarray(start, end), "preserve");
+    return bytes.subarray(start, end);
   };
+  const strings = createAppleMetadataStringBudget({ readCString });
+  const string = strings.read;
   const result = objcSwiftMetadataSchema.parse({
     db_save_result: null,
     target_selection: {
@@ -325,6 +333,25 @@ export function* decodeAppleDispatchMetadataSteps(
     vtables: vtables.facts(),
     swift,
   });
+  const stringCoverage = strings.partialCoverage();
+  if (stringCoverage !== undefined) result.coverage.push(stringCoverage);
+  // Report arrays can re-use decoded values in multiple fields. Check their
+  // actual aggregate JSON size before admitting the report to the provider.
+  if (
+    jsonValueByteLength(result, NATIVE_COMMAND_OUTPUT_BUDGET_BYTES) >
+    NATIVE_COMMAND_OUTPUT_BUDGET_BYTES
+  )
+    throw new AnalysisResourceConstraintError(
+      OPERATION,
+      "capacity",
+      `Apple static metadata exceeds the ${NATIVE_COMMAND_OUTPUT_BUDGET_BYTES}-byte output allowance.`,
+      { max_output_bytes: NATIVE_COMMAND_OUTPUT_BUDGET_BYTES },
+      {
+        retryable: false,
+        remediationAction:
+          "Reduce max_records to inspect a smaller set of metadata records.",
+      },
+    );
   return result;
 }
 
