@@ -6,11 +6,15 @@ import { NATIVE_COMMAND_OUTPUT_BUDGET_BYTES } from "../domain/native/nativeComma
 
 const maximumBytes = NATIVE_COMMAND_OUTPUT_BUDGET_BYTES / 4;
 const boundary = "apple-metadata-string-bytes";
-const exhausted = `Apple metadata reached the ${maximumBytes}-byte aggregate decoded string budget`;
+const exhausted = `Apple metadata reached the ${maximumBytes}-byte aggregate string scan and decode budget`;
 
 /** Mapped C-string reader bounded by an explicit byte budget. */
 export interface AppleMetadataCStringReader {
-  readCString(address: bigint, maximumBytes?: number): Buffer;
+  readCString(
+    address: bigint,
+    maximumBytes?: number,
+    onScanned?: (bytes: number) => void,
+  ): Buffer;
 }
 
 /** One allowance for all mapped string reads from this selected Mach-O image. */
@@ -38,9 +42,15 @@ export function createAppleMetadataStringBudget(
       if (limited || remaining < 2) return refuse(address);
       examined++;
       let bytes: Buffer;
+      let scanned = 0;
       try {
-        bytes = layout.readCString(address, remaining - 2);
+        bytes = layout.readCString(address, remaining - 2, (amount) => {
+          scanned += amount;
+        });
       } catch (cause: unknown) {
+        // A malformed scan can read mapped bytes before hitting a file gap.
+        // Charge the actual work even though no string was emitted.
+        used += scanned;
         if (isBinaryStringReadLimit(cause)) return refuse(address, cause);
         throw cause;
       }
@@ -63,7 +73,7 @@ export function createAppleMetadataStringBudget(
         ? {
             facet: "metadata_string_budget",
             status: "partial" as const,
-            reason: `${exhausted}; accepted ${used} bytes before limiting later reads`,
+            reason: `${exhausted}; charged ${used} bytes before limiting later reads`,
             examined,
             decoded,
           }

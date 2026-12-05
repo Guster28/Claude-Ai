@@ -398,7 +398,10 @@ export class EnhancedTools {
         bindingSubject.format !== nameSubject.format ||
         native.data.target_sha256 !== nameSubject.sha256 ||
         native.data.target_architecture !== nameSubject.architecture ||
-        native.data.provider.id !== bindingsExecution.value.provider.id ||
+        !committedProvidersEqual(
+          native.data.provider,
+          bindingsExecution.value.provider,
+        ) ||
         !machoTargetSelectionMatchesArchitecture(
           nativeSelection,
           nameSubject.architecture,
@@ -410,8 +413,11 @@ export class EnhancedTools {
         (nameSubject.format === "mach-o-universal" &&
           namesSelection === undefined) ||
         (namesSelection !== undefined &&
-          namesExecution.analysisProfile?.provider.id !==
-            namesExecution.provider.id) ||
+          (namesExecution.analysisProfile === undefined ||
+            !committedProvidersEqual(
+              namesExecution.analysisProfile.provider,
+              namesExecution.provider,
+            ))) ||
         (namesSelection !== undefined &&
           !sameMachoTargetSelection(namesSelection, nativeSelection))
       )
@@ -426,7 +432,13 @@ export class EnhancedTools {
           "The metadata reader reported no class-list coverage.",
         );
       const { facet: _facet, ...class_list_coverage } = coverage;
+      const metadataStringBudget = native.data.result.coverage.find(
+        ({ facet }) => facet === "metadata_string_budget",
+      );
       return {
+        ...(metadataStringBudget === undefined
+          ? {}
+          : { metadata_string_budget: metadataStringBudget }),
         class_list_coverage: {
           ...class_list_coverage,
           ...(native.data.result.objc_class_list_slots !== undefined

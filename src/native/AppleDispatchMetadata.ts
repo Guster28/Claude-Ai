@@ -13,11 +13,9 @@ import {
   readFailureError,
 } from "../resources/index.js";
 import {
-  decodeLimit,
   malformedInput,
   parseFailureFromCause,
 } from "../domain/parseFailure.js";
-import { parseLimitConstraint } from "../domain/parseFailureAnalysisError.js";
 import { setImmediate as immediate } from "node:timers/promises";
 import { isSelectedRegularFileError } from "../filesystem/RegularFile.js";
 import {
@@ -48,12 +46,15 @@ import { APPLE_DISPATCH_METADATA_ANALYSIS_PROFILE } from "./NativeMacOSProviderM
 import { NATIVE_MACOS_PROVIDER_IDENTITY as IDENTITY } from "./NativeMacosProviderIdentity.js";
 import { readBoundedFileBytes } from "../process/BoundedFileBytes.js";
 import { EvidenceIntegrityError } from "../domain/evidenceErrors.js";
-import { pushDispatchCoverage } from "./AppleDispatchCoverage.js";
+import {
+  appleMetadataOutputExhausted,
+  createAppleDiagnosticBudget,
+  pushDispatchCoverage,
+} from "./AppleDispatchCoverage.js";
 import { parsePointerFixupsSteps } from "../domain/apple/appleMachoFixups.js";
 import {
   BinaryFormatFailure,
   BinaryReader,
-  binaryStringReadLimit,
 } from "../domain/binaryContainer.js";
 import { parseMachoLayout } from "../domain/apple/appleMachoSelection.js";
 import {
@@ -170,23 +171,7 @@ export function* decodeAppleDispatchMetadataSteps(
       artifact_sha256: provenance.sha256,
     },
   ];
-  const readCString = (address: bigint, maximumBytes?: number): Buffer => {
-    const start = offset(address);
-    const limit =
-      maximumBytes === undefined ? 4096 : Math.min(4096, maximumBytes);
-    let end = start;
-    while (end < bytes.length && end - start < limit && bytes[end] !== 0) end++;
-    if (end === bytes.length || end - start >= 4096)
-      throw malformedInput(
-        "macho",
-        "Unterminated or oversized metadata string",
-      );
-    if (maximumBytes !== undefined && bytes[end] !== 0)
-      throw binaryStringReadLimit(maximumBytes);
-    offset(address, end - start + 1);
-    return bytes.subarray(start, end);
-  };
-  const strings = createAppleMetadataStringBudget({ readCString });
+  const strings = createAppleMetadataStringBudget(layout);
   const string = strings.read;
   const result = objcSwiftMetadataSchema.parse({
     db_save_result: null,
@@ -248,8 +233,9 @@ export function* decodeAppleDispatchMetadataSteps(
     evidence,
     offset,
   };
+  const diagnostic = createAppleDiagnosticBudget();
+  const failures: string[] = [];
   const {
-    failures,
     categoryIssues,
     examined,
     categoriesExamined,
@@ -262,6 +248,7 @@ export function* decodeAppleDispatchMetadataSteps(
     readers,
     budget,
     maxListSlots: maxRecords,
+    failure: (...parts) => failures.push(diagnostic(...parts)),
     result,
   });
   const swiftRelative = createSwiftRelativeReader({
@@ -335,6 +322,7 @@ export function* decodeAppleDispatchMetadataSteps(
   });
   pushDispatchCoverage({
     result,
+    diagnostic,
     failures,
     categoryIssues,
     examined,
@@ -377,25 +365,7 @@ function finishMetadata(
       NATIVE_COMMAND_OUTPUT_BUDGET_BYTES,
     ) > NATIVE_COMMAND_OUTPUT_BUDGET_BYTES
   )
-    throw parseLimitConstraint(
-      OPERATION,
-      "capacity",
-      decodeLimit(
-        "macho",
-        `Apple static metadata exceeds the ${NATIVE_COMMAND_OUTPUT_BUDGET_BYTES}-byte output allowance.`,
-        {
-          name: "apple-metadata-output-bytes",
-          maximum: NATIVE_COMMAND_OUTPUT_BUDGET_BYTES,
-        },
-      ),
-      {
-        legacyMaximumKey: "max_output_bytes",
-        retryable: false,
-        measuredExhaustion: true,
-        remediationAction:
-          "Reduce max_records to inspect a smaller set of metadata records.",
-      },
-    );
+    throw appleMetadataOutputExhausted();
   return result;
 }
 
