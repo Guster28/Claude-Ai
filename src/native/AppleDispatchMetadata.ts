@@ -1,4 +1,5 @@
 import { createAppleMetadataStringBudget } from "./AppleMetadataStringBudget.js";
+import { ownedJsonValueSchema } from "../domain/jsonValue.js";
 import { jsonValueByteLength } from "../domain/jsonValueByteLength.js";
 import { NATIVE_COMMAND_OUTPUT_BUDGET_BYTES } from "../domain/native/nativeCommandOutput.js";
 import {
@@ -338,8 +339,10 @@ export function* decodeAppleDispatchMetadataSteps(
   // Report arrays can re-use decoded values in multiple fields. Check their
   // actual aggregate JSON size before admitting the report to the provider.
   if (
-    jsonValueByteLength(result, NATIVE_COMMAND_OUTPUT_BUDGET_BYTES) >
-    NATIVE_COMMAND_OUTPUT_BUDGET_BYTES
+    jsonValueByteLength(
+      ownedJsonValueSchema.parse(result),
+      NATIVE_COMMAND_OUTPUT_BUDGET_BYTES,
+    ) > NATIVE_COMMAND_OUTPUT_BUDGET_BYTES
   )
     throw new AnalysisResourceConstraintError(
       OPERATION,
@@ -348,6 +351,7 @@ export function* decodeAppleDispatchMetadataSteps(
       { max_output_bytes: NATIVE_COMMAND_OUTPUT_BUDGET_BYTES },
       {
         retryable: false,
+        measuredExhaustion: true,
         remediationAction:
           "Reduce max_records to inspect a smaller set of metadata records.",
       },
