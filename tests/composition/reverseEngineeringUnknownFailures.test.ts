@@ -133,7 +133,7 @@ it.each([
             }
           : stat,
       processes: { lookup: findsNoExecutable, runOwned: run },
-commands: unusedReverseEngineeringCommands(path),
+      commands: unusedReverseEngineeringCommands(path),
     });
 
     const result = await service.inspectWithObjdump({

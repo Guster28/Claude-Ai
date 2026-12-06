@@ -333,7 +333,7 @@ it.each([
     const run = vi.fn(async () => ownedOutput());
     const service = new ReverseEngineeringService({
       stat,
-commands: unusedReverseEngineeringCommands(path),
+      commands: unusedReverseEngineeringCommands(path),
       processes: { lookup: findsNoExecutable, runOwned: run },
     });
 
