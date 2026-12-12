@@ -312,6 +312,11 @@ it.each(["aligned", "name", "version"] as const)(
           status: "unknown",
           reason: expect.stringContaining("producer identity"),
         },
+        class_list_coverage: {
+          status: "unknown",
+          reason: expect.any(String),
+        },
+        file_declared_classes: [],
       });
       return;
     }
