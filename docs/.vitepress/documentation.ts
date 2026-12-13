@@ -449,6 +449,11 @@ export const documentationSections = [
         "/python-packaged-applications",
       ),
       guideAtRoute("Debian package inspection", "/deb-package"),
+      {
+        text: "Nuitka compiled Python applications",
+        source: "guides/artifacts/nuitka-python-applications.md",
+        route: "/nuitka-python-applications",
+      },
       guideAtRoute("CPython pyc inspection", "/python-pyc"),
       guideAtRoute(
         "Lua precompiled chunks",
