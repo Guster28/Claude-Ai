@@ -72,6 +72,9 @@ import {
   COMPACT_INPUT_SCHEMA_PRESENTATION,
 } from "../contracts/mcpSchemaPresentation.js";
 import { errorMessage } from "../kernel/errorMessage.js";
+import type { RetainedUiCleanupReconciler } from "../ports/AnalysisProvider.js";
+import type { AnalysisError } from "../domain/analysisErrorBase.js";
+import type { Result } from "../domain/result.js";
 
 export interface CreateServerOptions extends CapabilityServiceOptions {
   readonly analysisSettings?: AnalysisSettings;
@@ -148,6 +151,23 @@ const scopedNoTargetRecovery = (
     : undefined;
 
 /**
+ * Adopt a provider's retained-UI cleanup reconciliation, when it retains
+ * such work, so investigation reset can join that exact owner.
+ */
+const retainedAdbUiCleanup = (
+  provider: object,
+):
+  | ((operation: string) => Promise<Result<null, AnalysisError>>)
+  | undefined => {
+  const candidate = provider as Partial<RetainedUiCleanupReconciler>;
+  const reconcile = candidate.reconcileRetainedUiCleanup;
+  return reconcile === undefined
+    ? undefined
+    : (operation) =>
+        reconcile.call(provider as RetainedUiCleanupReconciler, operation);
+};
+
+/**
  * Construct one MCP server without acquiring subprocess resources.
  * Supplying a session adds target lifecycle tools; omitting it retains the
  * fixed-target seam used by focused tests and embedders.
@@ -193,6 +213,16 @@ export const createServer = (
     options,
     platform: host.platform,
     arch: host.architecture,
+    ...(session === undefined
+      ? {}
+      : {
+          onLateAdbUiEvidence: (
+            evidence: Parameters<typeof session.recordEvidence>[0],
+          ) => {
+            const recorded = session.recordEvidence(evidence);
+            if (!recorded.ok) throw recorded.error;
+          },
+        }),
   });
   const {
     evmInterface,
@@ -616,10 +646,14 @@ export const createServer = (
     },
     session: () => {
       if (session === undefined) return;
+      const reconcileRetainedAdbUi = retainedAdbUiCleanup(adbDevice);
       registerSessionTools(server, session, toolLogger, {
         environment,
         platform: host.platform,
         artifactResources,
+        ...(reconcileRetainedAdbUi === undefined
+          ? {}
+          : { reconcileRetainedAdbUi }),
         createArtifactPathInspection: capabilities.createArtifactPathInspection,
         ...(availability === undefined
           ? {}

@@ -530,6 +530,20 @@ export interface AnalysisProviderCandidate extends AnalysisProvider {
   closeOwnedResources?(): Promise<Result<null, AnalysisError>>;
 }
 
+/**
+ * A provider retaining runner work that can still deliver late results after
+ * its originating call returned (for example a UI action whose host cleanup
+ * failed). Lifecycle boundaries that clear retained records must reconcile
+ * this ownership first, so recovered results land in the investigation they
+ * belong to instead of repopulating a cleared one.
+ */
+export interface RetainedUiCleanupReconciler {
+  /** Retry retained UI cleanup; any late result is delivered before this settles. */
+  reconcileRetainedUiCleanup(
+    operation: string,
+  ): Promise<Result<null, AnalysisError>>;
+}
+
 /** Request-dispatched provider boundary with availability probing and cleanup. */
 export interface RequestAnalysisPort<TRequest> {
   inspectAvailability(signal?: AbortSignal): Promise<ProviderAvailability>;

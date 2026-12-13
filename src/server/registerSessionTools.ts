@@ -6,7 +6,7 @@ import type { BinarySessionPort } from "../application/binary/BinarySessionPort.
 import { ProcessCaptureResourceScope } from "../process/capture/ProcessCaptureLifecycle.js";
 import { ProcessCaptureError } from "../process/capture/ProcessCaptureError.js";
 import { AnalysisError } from "../domain/analysisErrorBase.js";
-import { err, ok } from "../domain/result.js";
+import { err, ok, type Result } from "../domain/result.js";
 import type { Logger } from "pino";
 import type { ProviderAvailability } from "../ports/AnalysisProvider.js";
 import { registerServiceTools } from "./serviceToolBindings.js";
@@ -44,6 +44,10 @@ export interface SessionToolOptions extends Partial<CapabilityAvailabilityProbes
   /** The host process capture plans for and runs on. */
   readonly platform: NodeJS.Platform;
   readonly startedAt?: string;
+  /** Retry retained ADB UI cleanup at the reset boundary; see SessionLifecycleOptions. */
+  readonly reconcileRetainedAdbUi?: (
+    operation: string,
+  ) => Promise<Result<null, AnalysisError>>;
   readonly availabilityPolicy?: () => AvailabilityPolicy;
   /** Inventories compare_artifacts path sources. */
   readonly createArtifactPathInspection?: () => Promise<ArtifactPathInspectionDependencies>;

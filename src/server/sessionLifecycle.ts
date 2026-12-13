@@ -27,6 +27,14 @@ export interface SessionLifecycleOptions {
   readonly logger: Logger;
   readonly artifactResources: ArtifactResourceScope;
   readonly closeProcessResources: () => Promise<Result<null, AnalysisError>>;
+  /**
+   * Retry retained ADB UI cleanup whose recovered results are recorded as
+   * this investigation's Evidence. Reset joins it before saving or clearing
+   * records, and stays blocked while it cannot settle.
+   */
+  readonly reconcileRetainedAdbUi?: (
+    operation: string,
+  ) => Promise<Result<null, AnalysisError>>;
 }
 
 /** Expected lifecycle failures keep the same typed result when a child rejects. */
@@ -113,20 +121,25 @@ export const closeWithProcessResources =
 /**
  * Retry the adapter-owned cleanup a reset joins under the session's drain.
  * Retry keeps the shared artifact scope open for the next investigation.
+ * Retained ADB UI cleanup joins the same boundary: its recovered results
+ * are recorded before the reset saves or clears records, and a failed
+ * reconcile refuses the reset instead of letting late Evidence repopulate
+ * the cleared investigation.
  */
 export const resetCleanupRetry =
   (
     {
       artifactResources,
       closeProcessResources,
+      reconcileRetainedAdbUi,
     }: Pick<
       SessionLifecycleOptions,
-      "artifactResources" | "closeProcessResources"
+      "artifactResources" | "closeProcessResources" | "reconcileRetainedAdbUi"
     >,
     operation: string,
   ) =>
   async (): Promise<Result<null, AnalysisError>> => {
-    const [process, artifacts] = await Promise.all([
+    const [process, artifacts, adbUi] = await Promise.all([
       closeProcessResources(),
       artifactResources.retryCleanup().then(
         () => ok(null),
@@ -145,14 +158,21 @@ export const resetCleanupRetry =
           return err(error);
         },
       ),
+      closeResult(async () =>
+        reconcileRetainedAdbUi === undefined
+          ? ok(null)
+          : reconcileRetainedAdbUi(operation),
+      ),
     ]);
-    if (!process.ok && !artifacts.ok)
-      return err(
-        analysisErrorWithCleanupDependencies(
-          process.error,
-          artifacts.error,
-          operation,
-        ),
+    const failures = [process, artifacts, adbUi].filter((result) => !result.ok);
+    const [firstFailure, ...restFailures] = failures;
+    if (firstFailure === undefined) return ok(null);
+    let combined = firstFailure.error;
+    for (const failure of restFailures)
+      combined = analysisErrorWithCleanupDependencies(
+        combined,
+        failure.error,
+        operation,
       );
-    return process.ok ? artifacts : process;
+    return err(combined);
   };
