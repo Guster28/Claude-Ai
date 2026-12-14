@@ -63,6 +63,9 @@ const scanNestedFormEnd = (form: string, start: number): number => {
 };
 
 const scanAtomEnd = (form: string, start: number): number => {
+  // A quoted identifier `$"..."` may contain whitespace and parentheses.
+  if (form.charCodeAt(start) === 0x24 && form.charCodeAt(start + 1) === 0x22)
+    return watStringEnd(form, start + 2);
   let i = start;
   while (i < form.length) {
     const code = form.charCodeAt(i);
