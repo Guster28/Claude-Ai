@@ -4,14 +4,11 @@ import {
   canonicalOutputSchema,
 } from "./lib/canonical-output-schema.mjs";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseEvidence } from "../dist/domain/evidence.js";
 import {
@@ -29,7 +26,12 @@ import {
 } from "./lib/mcp-verifier-results.mjs";
 import { closeVerifierResources } from "./lib/verifier-cleanup.mjs";
 import { onceConfirmed, VerifierFixture } from "./lib/verifier-fixture.mjs";
-import { createVerifierRun, completeVerifierRun } from "./lib/verifier-run.mjs";
+import {
+  createVerifierRun,
+  finalizeVerifierFixtureRun,
+} from "./lib/verifier-run.mjs";
+import { createVerifierCommands } from "./lib/verify-commands.mjs";
+import { createOwnedMcpStdioTransport } from "./lib/owned-mcp-stdio.mjs";
 import { WASM_TOOLS_OPERATION_TIMEOUT_MS } from "./lib/wasm-tools-verifier-timeouts.mjs";
 
 import { verifyWasmToolsCleanup } from "./lib/verify-wasm-tools-cleanup.mjs";
@@ -47,17 +49,19 @@ if (selection.status !== "selected") {
   console.log(JSON.stringify({ status: "skipped", reason }));
   process.exit(0);
 }
+// Every child this verifier starts (wasm-tools, the REA CLI and its MCP server)
+// runs under this owner. It closes before the fixture roots are removed.
+const commands = await createVerifierCommands();
 const entrypoint =
   process.argv.slice(2).find((arg) => !arg.startsWith("--")) ??
   fileURLToPath(new URL("./rea.mjs", import.meta.url));
-const execute = promisify(execFile);
 const environment = Object.fromEntries(
   Object.entries(process.env).filter(([, value]) => typeof value === "string"),
 );
 // REA runs wasm-tools with logging off, so a successful command writes no
 // stderr; the oracle runs it the same way.
 const tool = (args, cwd) =>
-  execute(selection.path, args, {
+  commands.exec(selection.path, args, {
     cwd,
     env: { ...environment, RUST_LOG: "off" },
     timeout: 30_000,
@@ -68,8 +72,12 @@ const observe = async (args, cwd) => {
   try {
     return { code: 0, ...(await tool(args, cwd)) };
   } catch (cause) {
-    if (typeof cause.code !== "number") throw cause;
-    return { code: cause.code, stdout: cause.stdout, stderr: cause.stderr };
+    if (cause?.name !== "VerifierCommandExitError") throw cause;
+    return {
+      code: cause.code,
+      stdout: cause.snapshot.stdout.text,
+      stderr: cause.snapshot.stderr.text,
+    };
   }
 };
 const [validateArgs, validateCustomArgs, objdumpArgs, printArgs, skeletonArgs] =
@@ -150,16 +158,18 @@ const client = completeEvidenceClient(
 );
 const callTool = (request) =>
   client.callTool(request, { timeout: WASM_TOOLS_OPERATION_TIMEOUT_MS });
-const transport = new StdioClientTransport({
+const transport = await createOwnedMcpStdioTransport({
   command: process.execPath,
-  args: [entrypoint, "mcp"],
-  env: {
+  arguments: [entrypoint, "mcp"],
+  hostEnvironment: {
     ...environment,
     TMPDIR: childTempRoot,
     TMP: childTempRoot,
     TEMP: childTempRoot,
   },
-  stderr: "pipe",
+  cwd: process.cwd(),
+  expectedCommand: null,
+  sweepTokenOwnedProcesses: true,
 });
 let cases = 0;
 let release;
@@ -227,7 +237,7 @@ try {
     try {
       return JSON.parse(
         (
-          await execute(
+          await commands.exec(
             process.execPath,
             [
               entrypoint,
@@ -258,8 +268,8 @@ try {
         ).stdout,
       );
     } catch (cause) {
-      if (typeof cause.code === "number" && typeof cause.stdout === "string")
-        return JSON.parse(cause.stdout);
+      if (cause?.name === "VerifierCommandExitError")
+        return JSON.parse(cause.snapshot.stdout.text);
       throw cause;
     }
   };
@@ -752,15 +762,12 @@ try {
 } catch (cause) {
   failures.push(cause);
 }
-// The MCP server child uses both roots until it exits, so each is released
-// only after the client and transport close. The two roots are otherwise
-// independent; a leaked provider workspace keeps the child temp root.
+// The MCP server child uses both roots until it exits, and every command this
+// verifier started must stop too. Those close first; the lineage is then
+// checked, and only a verified run removes the roots.
 const closeClient = onceConfirmed(() => client.close());
 const closeTransport = onceConfirmed(() => transport.close());
-for (const fixture of [childTemp, root]) {
-  fixture.releaseAfter(closeClient);
-  fixture.releaseAfter(closeTransport);
-}
+const closeCommands = onceConfirmed(() => commands.close());
 childTemp.releaseAfter(async () =>
   assert.ok(
     !(await readdir(childTempRoot)).some((name) =>
@@ -769,19 +776,22 @@ childTemp.releaseAfter(async () =>
     "Provider workspace leaked",
   ),
 );
-try {
-  await closeVerifierResources([
-    () => childTemp.release(),
-    () => root.release(),
-  ]);
-} catch (cause) {
-  failures.push(cause);
-}
-if (failures.length > 0)
-  throw new AggregateError(
-    failures,
-    `wasm-tools real-tool verification failed (${failures.length} failure(s), ${cases} cases passed before or around them).`,
-  );
+const primaryFailure =
+  failures.length === 0
+    ? undefined
+    : new AggregateError(
+        failures,
+        `wasm-tools real-tool verification failed (${failures.length} failure(s), ${cases} cases passed before or around them).`,
+      );
+const completed = await finalizeVerifierFixtureRun({
+  run,
+  workspaceFixture: childTemp,
+  closeCommands: () =>
+    closeVerifierResources([closeClient, closeTransport, closeCommands]),
+  primaryFailure,
+  label: "wasm-tools artifact",
+});
+await root.release();
 console.log(
   JSON.stringify(
     {
@@ -791,7 +801,7 @@ console.log(
       tool_path: selection.path,
       tool_selected_by: selection.source,
       entrypoint,
-      verifier: await completeVerifierRun(run),
+      verifier: completed,
     },
     null,
     2,
