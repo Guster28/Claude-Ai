@@ -1,4 +1,4 @@
-import { WabtAdmissionError } from "./WabtAdmissionError.js";
+import { WasmAdmissionError } from "./WasmAdmissionError.js";
 
 /** Locate a WAT string's exclusive end without decoding or copying its payload. */
 export const watStringEnd = (form: string, start: number): number => {
@@ -11,7 +11,7 @@ export const watStringEnd = (form: string, start: number): number => {
     while (escapes > start && form[escapes - 1] === "\\") escapes--;
     if ((end - escapes) % 2 === 0) return end + 1;
   }
-  throw new WabtAdmissionError("incomplete_string");
+  throw new WasmAdmissionError("incomplete_string");
 };
 
 /** Decode a producer WAT string only where its bytes are interpreted. */
@@ -48,7 +48,7 @@ export const watString = (form: string, start: number) => {
                   ? 92
                   : undefined;
       if (value === undefined)
-        throw new WabtAdmissionError("unsupported_escape");
+        throw new WasmAdmissionError("unsupported_escape");
       bytes[length++] = value;
       index += 2;
     }

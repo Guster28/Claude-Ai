@@ -1,6 +1,6 @@
 import { AdmissionError } from "../kernel/AdmissionError.js";
 
-const WABT_ADMISSION_CODES = [
+const WASM_ADMISSION_CODES = [
   "incomplete_string",
   "unsupported_escape",
   "incomplete_comment",
@@ -32,10 +32,10 @@ const WABT_ADMISSION_CODES = [
   "incomplete_tool_profile",
 ] as const;
 
-export type WabtAdmissionCode = (typeof WABT_ADMISSION_CODES)[number];
+export type WasmAdmissionCode = (typeof WASM_ADMISSION_CODES)[number];
 
-/** WABT output or tool-profile admission failure. `code` is the stable identity. */
-export class WabtAdmissionError extends AdmissionError<WabtAdmissionCode> {
-  readonly _tag = "WabtAdmissionError";
+/** Producer output or tool-profile admission failure. `code` is the stable identity. */
+export class WasmAdmissionError extends AdmissionError<WasmAdmissionCode> {
+  readonly _tag = "WasmAdmissionError";
   override name = this._tag;
 }
