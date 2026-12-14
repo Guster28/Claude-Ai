@@ -1,13 +1,13 @@
 import type { AnalysisSettingsReader } from "../domain/analysisSettings.js";
 import { WasmArtifactService } from "../application/wasm/WasmArtifactService.js";
-import { WabtArtifactProvider } from "../wasm/WabtArtifactProvider.js";
+import { WasmToolsArtifactProvider } from "../wasm/WasmToolsArtifactProvider.js";
 import { INSPECT_WASM_ARTIFACT_CONTRACT } from "../contracts/wasm/wasmToolContracts.js";
-/** Compose the caller-supplied offline toolchain without acquisition or import-time I/O. */
+/** Compose the discovered or configured wasm-tools without acquisition or import-time I/O. */
 export const createWasmArtifactService = (
   environment: Readonly<NodeJS.ProcessEnv> = process.env,
   settings?: AnalysisSettingsReader,
 ): WasmArtifactService =>
-  new WasmArtifactService(new WabtArtifactProvider(environment), settings);
+  new WasmArtifactService(new WasmToolsArtifactProvider(environment), settings);
 
 /**
  * Internal static descriptor for one named domain operation and its lifetime.

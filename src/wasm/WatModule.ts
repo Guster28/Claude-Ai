@@ -1,68 +1,15 @@
-import { readLeb128, ULEB32 } from "../domain/leb128.js";
-import { decodeStrictUtf8 } from "../domain/strictUtf8.js";
 import { WasmAdmissionError } from "./WasmAdmissionError.js";
 import { parseWatInterface } from "./WatInterface.js";
-import { watString, watStringEnd } from "./WatString.js";
+import { watStringEnd } from "./WatString.js";
 import { watCommentEnd } from "./WatComment.js";
-import { err, ok, type Result } from "../domain/result.js";
 
-interface WabtNameMetadataFailure {
-  readonly _tag: "WabtNameMetadataFailure";
-  readonly reason: string;
-  /** Names WABT already observed before rejecting the remaining metadata. */
-  readonly partial: readonly string[];
-}
+/**
+ * `wasm-tools print` keeps a custom section it could not interpret as raw
+ * bytes and reports why in a line comment directly inside the module.
+ */
+const CUSTOM_SECTION_FAILURE = ";; failed to parse custom section ";
 
-/** Read only module-name metadata from WABT's preserved name-section payload. */
-const moduleNames = (
-  bytes: Uint8Array,
-): Result<readonly string[], WabtNameMetadataFailure> => {
-  const names: string[] = [];
-  let offset = 0;
-  const uint32 = (end: number): number => {
-    const read = readLeb128(bytes, offset, end, ULEB32);
-    if ("failure" in read)
-      throw new WasmAdmissionError("incomplete_name_metadata");
-    offset = read.next;
-    return Number(read.value);
-  };
-  try {
-    let previousType = -1;
-    while (offset < bytes.length) {
-      const type = uint32(bytes.length);
-      if (type <= previousType)
-        throw new WasmAdmissionError("name_subsection_order");
-      previousType = type;
-      const size = uint32(bytes.length);
-      const end = offset + size;
-      if (end > bytes.length)
-        throw new WasmAdmissionError("incomplete_name_metadata");
-      if (type === 0 && size !== 0) {
-        const length = uint32(end);
-        const nameEnd = offset + length;
-        if (nameEnd > end)
-          throw new WasmAdmissionError("incomplete_module_name");
-        names.push(
-          decodeStrictUtf8(bytes.subarray(offset, nameEnd), "preserve"),
-        );
-        // WABT calls OnModuleName before rejecting trailing subsection bytes.
-        if (nameEnd !== end)
-          throw new WasmAdmissionError("unfinished_module_name");
-      }
-      offset = end;
-    }
-  } catch (cause) {
-    if (!(cause instanceof Error)) throw cause;
-    return err({
-      _tag: "WabtNameMetadataFailure",
-      reason: cause.message,
-      partial: names,
-    });
-  }
-  return ok(names);
-};
-
-/** Extract exact top-level WABT WAT forms; no raw WASM decoding or import/export name unescaping. */
+/** Extract exact top-level WAT forms; no raw WASM decoding or import/export name unescaping. */
 export const parseWatModule = (
   text: string,
   maximumInterfaceBytes?: number,
@@ -72,10 +19,7 @@ export const parseWatModule = (
   const forms: string[] = [];
   const imports: string[] = [];
   const exports: string[] = [];
-  const customSectionNames: string[] = [];
-  const debugModuleNames: string[] = [];
-  let debugNameMetadata: "not-present" | "complete" | "uninterpretable" =
-    "not-present";
+  const customSectionWarnings: string[] = [];
   let depth = 0;
   let start = 0;
   let closed = false;
@@ -91,6 +35,8 @@ export const parseWatModule = (
     const char = text[index];
     const commentEnd = watCommentEnd(text, index);
     if (commentEnd !== undefined) {
+      if (depth === 1 && text.startsWith(CUSTOM_SECTION_FAILURE, index))
+        customSectionWarnings.push(text.slice(index + 3, commentEnd).trimEnd());
       index = commentEnd - 1;
       continue;
     }
@@ -114,35 +60,6 @@ export const parseWatModule = (
           forms.push(form);
         if (/^\(import\s/u.test(form)) imports.push(form);
         else if (/^\(export\s/u.test(form)) exports.push(form);
-        else if (/^\(@custom\s/u.test(form)) {
-          const prefix = /^\(@custom\s+"/u.exec(form);
-          if (prefix === null)
-            throw new WasmAdmissionError("unsupported_custom_name");
-          const nameString = watString(form, prefix[0].length);
-          // A WASM name is length-delimited UTF-8; leading U+FEFF is name data.
-          const name = decodeStrictUtf8(nameString.bytes, "preserve");
-          customSectionNames.push(name);
-          if (name === "name") {
-            const payloadPrefix = /^\s+"/u.exec(form.slice(nameString.end));
-            if (payloadPrefix === null)
-              throw new WasmAdmissionError("unsupported_name_payload");
-            const payload = watString(
-              form,
-              nameString.end + payloadPrefix[0].length,
-            );
-            const names = moduleNames(payload.bytes);
-            // Framing needs every observed display, even when optional
-            // metadata coverage is incomplete in this or an earlier section.
-            debugModuleNames.push(
-              ...(names.ok ? names.value : names.error.partial),
-            );
-            if (!names.ok) {
-              debugNameMetadata = "uninterpretable";
-            } else if (debugNameMetadata !== "uninterpretable") {
-              debugNameMetadata = "complete";
-            }
-          }
-        }
       }
       if (--depth < 0) throw new WasmAdmissionError("unbalanced_output");
       if (depth === 0) closed = true;
@@ -153,9 +70,7 @@ export const parseWatModule = (
   return {
     imports,
     exports,
-    customSectionNames,
-    debugModuleNames,
-    debugNameMetadata,
+    customSectionWarnings,
     interface: parseWatInterface(forms, maximumInterfaceBytes),
   };
 };

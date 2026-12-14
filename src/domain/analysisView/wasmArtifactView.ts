@@ -73,7 +73,7 @@ export const wasmSummarySchema = z.strictObject({
   limitation_count: z.int().nonnegative(),
 });
 
-/** Read the exact retained WABT forms with source identity and explicit uncertainty. */
+/** Read the exact retained WAT forms with source identity and explicit uncertainty. */
 export const projectWasmArtifactView = createReportProjector(
   wasmArtifactSchema,
   ["summary", "wasm"],
