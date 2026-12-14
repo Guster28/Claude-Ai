@@ -16,16 +16,18 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { requireMcpToolError } from "./mcp-verifier-results.mjs";
 import { withVerifierCleanup } from "./verifier-cleanup.mjs";
-import { WABT_OPERATION_TIMEOUT_MS } from "./wabt-verifier-timeouts.mjs";
+import { WASM_TOOLS_OPERATION_TIMEOUT_MS } from "./wasm-tools-verifier-timeouts.mjs";
 import {
   completeEvidenceCliArguments,
   completeEvidenceClient,
 } from "./complete-evidence.mjs";
 const execute = promisify(execFile);
-/** Real WABT inspection with authored cleanup denials and same-connection recovery. */
-export async function verifyWabtCleanup(entrypoint, environment, parent) {
+/** Real wasm-tools inspection with authored cleanup denials and same-connection recovery. */
+export async function verifyWasmToolsCleanup(entrypoint, environment, parent) {
   // Production canonicalizes the temporary parent before creating its root.
-  const root = await realpath(await mkdtemp(join(parent, "wabt-cleanup-")));
+  const root = await realpath(
+    await mkdtemp(join(parent, "wasm-tools-cleanup-")),
+  );
   return withVerifierCleanup(async () => {
     const valid = join(root, "valid.wasm"),
       invalid = join(root, "invalid.wasm");
@@ -95,7 +97,7 @@ export async function verifyWabtCleanup(entrypoint, environment, parent) {
           ],
           {
             env: c.env,
-            timeout: WABT_OPERATION_TIMEOUT_MS,
+            timeout: WASM_TOOLS_OPERATION_TIMEOUT_MS,
             maxBuffer: 64 * 1024 * 1024,
           },
         );
@@ -162,7 +164,7 @@ export async function verifyWabtCleanup(entrypoint, environment, parent) {
     for (const mode of ["runtime-once", "runtime-until-allowed"]) {
       const c = await setup("mcp-" + mode, mode, valid);
       const client = completeEvidenceClient(
-        new Client({ name: "wabt-cleanup-probe", version: "1" }),
+        new Client({ name: "wasm-tools-cleanup-probe", version: "1" }),
       );
       const transport = new StdioClientTransport({
         command: process.execPath,
@@ -178,7 +180,9 @@ export async function verifyWabtCleanup(entrypoint, environment, parent) {
           arguments: { detail: "complete", path: valid },
         };
         const call = () =>
-          client.callTool(request, { timeout: WABT_OPERATION_TIMEOUT_MS });
+          client.callTool(request, {
+            timeout: WASM_TOOLS_OPERATION_TIMEOUT_MS,
+          });
         const first = await call();
         calls.push(first);
         assert.equal(requireMcpToolError(first).code, "cleanup_incomplete");
@@ -188,7 +192,7 @@ export async function verifyWabtCleanup(entrypoint, environment, parent) {
           assert.equal(requireMcpToolError(second).code, "cleanup_incomplete");
           assert.equal(
             (await observations(c)).remaining.filter((name) =>
-              name.startsWith("rea-wabt-"),
+              name.startsWith("rea-wasm-tools-"),
             ).length,
             1,
           );
