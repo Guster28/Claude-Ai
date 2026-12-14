@@ -783,15 +783,17 @@ const primaryFailure =
         failures,
         `wasm-tools real-tool verification failed (${failures.length} failure(s), ${cases} cases passed before or around them).`,
       );
+// Both roots are released only after success. A failed run retains both and
+// names them, so the input root is never removed unreported.
 const completed = await finalizeVerifierFixtureRun({
   run,
   workspaceFixture: childTemp,
+  companionFixtures: [root],
   closeCommands: () =>
     closeVerifierResources([closeClient, closeTransport, closeCommands]),
   primaryFailure,
   label: "wasm-tools artifact",
 });
-await root.release();
 console.log(
   JSON.stringify(
     {
