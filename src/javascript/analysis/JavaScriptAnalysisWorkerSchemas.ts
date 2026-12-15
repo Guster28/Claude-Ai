@@ -441,6 +441,7 @@ const referenceShape = {
   kind: z.enum([
     "static-import",
     "dynamic-import",
+    "import-meta-resolve",
     "require",
     "worker",
     "service-worker",
