@@ -53,6 +53,13 @@ import { isRecord } from "../kernel/isRecord.js";
 import { projectCliAnalysisResult } from "./projectCliAnalysisResult.js";
 import { bindCliEvidenceCallerPath } from "./cliEvidenceCallerPath.js";
 import type { AnalysisResultWithSources } from "../application/investigation/recordEvidenceSources.js";
+import { SOURCE_CLOSURE_FIELD } from "../domain/sourceClosure.js";
+
+/**
+ * Adding one member to an existing JSON object costs the member text plus its
+ * separating comma: the standalone one-member object less its two braces.
+ */
+const NOTE_MEMBER_OVERHEAD_BYTES = 1;
 
 /** How one CLI invocation publishes its Evidence. */
 interface CliEvidencePublication {
@@ -213,10 +220,28 @@ export const publishCliAnalysisEvidence = async (
     inputError.retainPartialObservation(complete);
     return projectFailure(inputError);
   }
-  const overBudget = budgetDelivery(complete, input);
+  // A requested bundle carries its sources, so only the default delivery needs
+  // the note. Its bytes are part of the document the caller receives, so they
+  // count against the budget the delivery decision uses.
+  const sourceClosure =
+    evidenceOutput === undefined
+      ? await deliveredSourceClosureOf(complete, closureInput)
+      : undefined;
+  const noteBytes =
+    sourceClosure === undefined
+      ? undefined
+      : jsonValueByteLength({
+          [SOURCE_CLOSURE_FIELD]: sourceClosure,
+        } as JsonValue) - NOTE_MEMBER_OVERHEAD_BYTES;
+  const overBudget = budgetDelivery(complete, input, noteBytes);
   if (evidenceOutput === undefined)
     return overBudget === undefined
-      ? complete
+      ? sourceClosure === undefined
+        ? complete
+        : ({
+            ...complete,
+            source_closure: sourceClosure,
+          } as unknown as JsonValue)
       : deliverRetainedSummary(
           complete,
           closureInput,
@@ -254,6 +279,27 @@ export const publishCliAnalysisEvidence = async (
         ),
       )
     : answer;
+};
+
+/**
+ * The note a complete delivery that writes no bundle carries: the records its
+ * own record cites but does not hold, and the option that keeps them.
+ * Undefined when nothing is absent, so a record that embeds its sources and
+ * one that cites none stay exactly as the analysis produced them.
+ */
+const deliveredSourceClosureOf = async (
+  complete: Evidence,
+  input: CliEvidencePublication,
+): Promise<
+  Awaited<
+    ReturnType<
+      (typeof import("../application/AnalysisEvidenceSources.js"))["deliveredSourceClosure"]
+    >
+  >
+> => {
+  const { deliveredSourceClosure } =
+    await import("../application/AnalysisEvidenceSources.js");
+  return deliveredSourceClosure(complete, input.sourceEvidence ?? []);
 };
 
 /**
