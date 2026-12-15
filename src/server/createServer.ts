@@ -249,6 +249,7 @@ export const createServer = (
     mavenGradleMetadata,
     dwarfUnits,
     nativeToolchain,
+    delphiBinary,
     elfDependencies,
     webNetworkCapture,
     javascriptRecovery,
@@ -452,6 +453,7 @@ export const createServer = (
         recordedCrash,
         dwarfUnits,
         nativeToolchain,
+        delphiBinary,
         elfDependencies,
       });
     },
