@@ -1,6 +1,10 @@
+import { chmod, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import { describe, expect, it, vi } from "vitest";
 
 import { createTestTempDirectory } from "../../tests/fixtures/temporaryDirectory.js";
+import { processHasStopped } from "../../tests/support/process/observePosixProcess.js";
 import * as boundedCommands from "../process/ExecFileBoundedOutput.js";
 import { err, ok } from "../domain/result.js";
 import * as pythonRuntime from "./LinuxHopperPython.js";
@@ -8,6 +12,7 @@ import {
   linuxHopperInstallDisclosure,
   systemLinuxHopperInstallHost,
 } from "./LinuxHopper.js";
+import { setupInstallFailure } from "./SetupInstallFailure.js";
 
 /** Package transactions that install Hopper before any runtime library repair. */
 const debCommands = 2;
@@ -35,7 +40,168 @@ const commandSuccess = {
   outputTruncated: false,
 };
 
+const packageInvocation = (
+  executable: string,
+  args: readonly string[],
+  isRoot: boolean,
+): readonly [string, readonly string[]] => {
+  const timeoutArgs = [
+    "--signal=TERM",
+    "--kill-after=5s",
+    "900s",
+    executable,
+    ...args,
+  ];
+  return isRoot
+    ? ["/usr/bin/timeout", timeoutArgs]
+    : [
+        "/usr/bin/timeout",
+        [
+          "--signal=TERM",
+          "--kill-after=5s",
+          "900s",
+          "pkexec",
+          executable,
+          ...args,
+        ],
+      ];
+};
+
 describe("Linux Hopper package runtime", () => {
+  it("keeps a descendant on a successful package command", async () => {
+    const directory = await createTestTempDirectory("rea-hopper-command-");
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockResolvedValue({
+        ...commandSuccess,
+        unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+        censusIncomplete: true,
+      });
+    try {
+      const result = await host.installPackage(
+        "rpm",
+        "/tmp/rea test/hopper.rpm",
+      );
+      expect(result).toMatchObject({
+        status: "installed",
+        unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+        censusIncomplete: true,
+      });
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
+  it("keeps an earlier descendant when a later package command fails", async () => {
+    const directory = await createTestTempDirectory("rea-hopper-command-");
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const command = vi.spyOn(boundedCommands, "execFileBoundedOutput");
+    command.mockResolvedValueOnce({
+      ...commandSuccess,
+      unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+    });
+    command.mockResolvedValueOnce({
+      exitCode: 1,
+      stdout: "",
+      stderr: "locked",
+      outputTruncated: false,
+    });
+    try {
+      const result = await host.installPackage(
+        "deb",
+        "/tmp/rea test/hopper.deb",
+      );
+      expect(result).toMatchObject({
+        status: "failed",
+        unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+      });
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
+  it("keeps a descendant when the caller aborts after a successful package command", async () => {
+    const directory = await createTestTempDirectory("rea-hopper-command-");
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const controller = new AbortController();
+    const cause = new Error("caller aborted after install");
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockImplementation(async () => {
+        controller.abort(cause);
+        return {
+          ...commandSuccess,
+          unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+        };
+      });
+    try {
+      const result = await host.installPackage(
+        "rpm",
+        "/tmp/rea test/hopper.rpm",
+        { signal: controller.signal },
+      );
+      expect(result).toMatchObject({
+        status: "cancelled",
+        cause,
+        unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+      });
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
+  it("keeps a descendant when interpreter inspection fails after the archive command", async () => {
+    const directory = await createTestTempDirectory("rea-hopper-command-");
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const command = vi.spyOn(boundedCommands, "execFileBoundedOutput");
+    command.mockResolvedValueOnce({
+      ...commandSuccess,
+      unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+    });
+    command.mockResolvedValue(commandSuccess);
+    const inspect = vi
+      .spyOn(pythonRuntime, "inspectLinuxHopperPythonRuntime")
+      .mockResolvedValue(
+        err(
+          new pythonRuntime.LinuxHopperPythonError(
+            "query_failed",
+            "Fixture interpreter unavailable",
+          ),
+        ),
+      );
+    try {
+      const result = await host.installPackage(
+        "deb",
+        "/tmp/rea test/hopper.deb",
+      );
+      expect(result).toMatchObject({
+        status: "runtime_unavailable",
+        unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+      });
+      expect(command).toHaveBeenCalledTimes(debCommands);
+    } finally {
+      inspect.mockRestore();
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
   it("preserves package path boundaries in the reported failed command", async () => {
     const directory = await createTestTempDirectory("rea-hopper-command-");
     const host = systemLinuxHopperInstallHost(
@@ -128,13 +294,14 @@ describe("Linux Hopper package runtime", () => {
       ).toMatchObject({ status });
       expect(command).toHaveBeenCalledTimes(packageCalls);
       expect(inspect).toHaveBeenCalledTimes(inspections.length);
-      if (packageCalls > debCommands) {
-        const isRoot = process.getuid?.() === 0;
-        expect(command.mock.calls[debCommands]?.slice(0, 2)).toEqual([
-          isRoot ? "apt-get" : "pkexec",
-          [...(isRoot ? [] : ["apt-get"]), "install", "-y", "libpython3.14"],
-        ]);
-      }
+      if (packageCalls > debCommands)
+        expect(command.mock.calls[debCommands]?.slice(0, 2)).toEqual(
+          packageInvocation(
+            "apt-get",
+            ["install", "-y", "libpython3.14"],
+            process.getuid?.() === 0,
+          ),
+        );
     } finally {
       try {
         await host.close?.();
@@ -351,8 +518,418 @@ describe("Linux Hopper package cancellation and disclosure", () => {
     const disclosure = linuxHopperInstallDisclosure("deb", false);
     expect(disclosure.commands).toHaveLength(debCommands + 1);
     expect(disclosure.commands[debCommands]).toBe(
-      'pkexec apt-get install -y "<libpython matching /usr/bin/python3, if not loadable>"',
+      '/usr/bin/timeout --signal=TERM --kill-after=5s 900s pkexec apt-get install -y "<libpython matching /usr/bin/python3, if not loadable>"',
     );
     expect(linuxHopperInstallDisclosure("rpm", false).commands).toHaveLength(1);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "authorizes the package command and stops descendants of that command",
+    async () => {
+      const directory = await createTestTempDirectory("rea-pkexec-stop-");
+      const programFile = join(directory, "program");
+      const childPidFile = join(directory, "child.pid");
+      const pkexec = join(directory, "pkexec");
+      const worker = join(directory, "worker");
+      await writeFile(
+        pkexec,
+        `#!/bin/sh\nprintf '%s\\n' "$1" > ${JSON.stringify(programFile)}\nexec "$@"\n`,
+      );
+      await writeFile(
+        worker,
+        `#!/bin/sh\n${JSON.stringify(process.execPath)} -e 'setInterval(() => {}, 1e9)' &\nprintf '%s\\n' "$!" > ${JSON.stringify(childPidFile)}\nwait\n`,
+      );
+      await chmod(pkexec, 0o755);
+      await chmod(worker, 0o755);
+      let child = Number.NaN;
+      try {
+        const output = await boundedCommands.execFileBoundedOutput(
+          "/usr/bin/timeout",
+          ["--signal=TERM", "--kill-after=2s", "8s", pkexec, worker],
+          { env: process.env, limit: 64 * 1024, timeoutMs: 20_000 },
+        );
+        expect((await readFile(programFile, "utf8")).trim()).toBe(worker);
+        child = Number((await readFile(childPidFile, "utf8")).trim());
+        expect(Number.isInteger(child)).toBe(true);
+        expect(await processHasStopped(child)).toBe(true);
+        expect(output.exitCode).toBe(124);
+      } finally {
+        if (Number.isInteger(child))
+          try {
+            process.kill(child, "SIGKILL");
+          } catch {
+            // The descendant already exited.
+          }
+      }
+    },
+    30_000,
+  );
+});
+
+describe("Linux Hopper package completion window", () => {
+  it("cancels a package transaction that reaches the completion window after the caller aborts", async () => {
+    const directory = await createTestTempDirectory(
+      "rea-package-window-cancel-",
+    );
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const controller = new AbortController();
+    const cause = new Error("caller cancelled during transaction");
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockImplementation(async () => {
+        controller.abort(cause);
+        return {
+          exitCode: "SIGTERM",
+          stdout: "",
+          stderr: "locked",
+          outputTruncated: false,
+          stopped: "timeout",
+          signalDelivered: true,
+        };
+      });
+    try {
+      expect(
+        await host.installPackage("rpm", "/tmp/verified-hopper.rpm", {
+          signal: controller.signal,
+        }),
+      ).toMatchObject({
+        status: "cancelled",
+        cause,
+        failure: {
+          exitCode: "SIGTERM",
+          stderr: "locked",
+          outputTruncated: false,
+          completionWindow: {
+            timeoutMs: 15 * 60_000,
+            signalDelivered: true,
+          },
+        },
+      });
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(command.mock.calls[0]?.[2]).toEqual(
+        expect.objectContaining({ timeoutMs: 15 * 60_000 }),
+      );
+      expect(command.mock.calls[0]?.[2]).not.toHaveProperty("signal");
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
+  it("reports a package transaction stopped by the completion window", async () => {
+    const directory = await createTestTempDirectory("rea-package-window-stop-");
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockResolvedValue({
+        exitCode: "SIGTERM",
+        stdout: "",
+        stderr: "locked",
+        outputTruncated: false,
+        stopped: "timeout",
+        signalDelivered: true,
+      });
+    try {
+      expect(
+        await host.installPackage("rpm", "/tmp/verified-hopper.rpm"),
+      ).toMatchObject({
+        status: "failed",
+        failure: {
+          exitCode: "SIGTERM",
+          stderr: "locked",
+          completionWindow: {
+            timeoutMs: 15 * 60_000,
+            signalDelivered: true,
+          },
+        },
+      });
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(command.mock.calls[0]?.[2]).toEqual(
+        expect.objectContaining({ timeoutMs: 15 * 60_000 }),
+      );
+      expect(command.mock.calls[0]?.[2]).not.toHaveProperty("signal");
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+});
+
+describe("Linux Hopper package failure during drain", () => {
+  it("keeps a package manager exit status when the caller aborts during drain", async () => {
+    const directory = await createTestTempDirectory("rea-package-window-exit-");
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const controller = new AbortController();
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockImplementation(async () => {
+        controller.abort(new Error("caller aborted during drain"));
+        return {
+          exitCode: 100,
+          stdout: "",
+          stderr: "package not found",
+          outputTruncated: false,
+          stopped: "timeout",
+          signalDelivered: false,
+        };
+      });
+    try {
+      expect(
+        await host.installPackage("rpm", "/tmp/verified-hopper.rpm", {
+          signal: controller.signal,
+        }),
+      ).toMatchObject({
+        status: "failed",
+        failure: {
+          exitCode: 100,
+          stderr: "package not found",
+          completionWindow: {
+            timeoutMs: 15 * 60_000,
+            signalDelivered: false,
+          },
+        },
+      });
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
+  it("treats GNU timeout status 124 as the completion window", async () => {
+    const directory = await createTestTempDirectory("rea-package-window-124-");
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockResolvedValue({
+        exitCode: 124,
+        stdout: "",
+        stderr: "timed out",
+        outputTruncated: false,
+      });
+    try {
+      const result = await host.installPackage(
+        "rpm",
+        "/tmp/verified-hopper.rpm",
+      );
+      expect(result.status).toBe("failed");
+      if (result.status !== "failed") return;
+      const privileged = !command.mock.calls[0]?.[1].includes("pkexec");
+      expect(result.failure.completionWindow).toEqual({
+        timeoutMs: 15 * 60_000,
+        signalDelivered: privileged,
+      });
+      expect(result.failure.censusIncomplete).toBe(true);
+      if (!privileged) {
+        const reported = setupInstallFailure(
+          "authorization_or_package_manager",
+          {
+            packageFailure: result.failure,
+            platform: "linux",
+          },
+        );
+        expect(reported.remediation).toContain(
+          "REA could not confirm delivery of a stop signal.",
+        );
+        expect(reported.remediation).toContain(
+          "The package-manager transaction may still be running.",
+        );
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
+  it.each(["SIGKILL", 137] as const)(
+    "keeps archive use unknown after a wrapped package command reports %s",
+    async (exitCode) => {
+      const directory = await createTestTempDirectory("rea-package-killed-");
+      const host = systemLinuxHopperInstallHost(
+        { XDG_CACHE_HOME: directory },
+        async () => undefined,
+      );
+      const command = vi
+        .spyOn(boundedCommands, "execFileBoundedOutput")
+        .mockResolvedValue({
+          exitCode,
+          stdout: "",
+          stderr: "configuration in progress",
+          outputTruncated: false,
+        });
+      try {
+        const result = await host.installPackage(
+          "rpm",
+          "/tmp/verified-hopper.rpm",
+        );
+        expect(result).toMatchObject({
+          status: "failed",
+          failure: { exitCode, censusIncomplete: true },
+        });
+        expect(result).not.toHaveProperty("failure.completionWindow");
+      } finally {
+        command.mockRestore();
+        await host.close?.();
+      }
+    },
+  );
+
+  it("keeps a descendant reported with GNU timeout status 124", async () => {
+    const directory = await createTestTempDirectory(
+      "rea-package-window-124-hold-",
+    );
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockResolvedValue({
+        exitCode: 124,
+        stdout: "",
+        stderr: "timed out",
+        outputTruncated: false,
+        censusIncomplete: true,
+        unfinishedDescendants: [{ pid: 4242, startTime: "100" }],
+      });
+    try {
+      const result = await host.installPackage(
+        "rpm",
+        "/tmp/verified-hopper.rpm",
+      );
+      expect(result.status).toBe("failed");
+      if (result.status !== "failed") return;
+      expect(result.failure.completionWindow).toEqual({
+        timeoutMs: 15 * 60_000,
+        signalDelivered: !command.mock.calls[0]?.[1].includes("pkexec"),
+      });
+      expect(result.failure.censusIncomplete).toBe(true);
+      expect(result.failure.unfinishedDescendants).toEqual([
+        { pid: 4242, startTime: "100" },
+      ]);
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+});
+
+describe("Linux Hopper cancellation during a completion window", () => {
+  it("keeps the completion window when the caller aborts a wrapped timeout", async () => {
+    const directory = await createTestTempDirectory(
+      "rea-package-window-124-abort-",
+    );
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const controller = new AbortController();
+    const cause = new Error("caller aborted at wrapped timeout");
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockImplementation(async () => {
+        controller.abort(cause);
+        return {
+          exitCode: 124,
+          stdout: "",
+          stderr: "timed out",
+          outputTruncated: false,
+        };
+      });
+    try {
+      const result = await host.installPackage(
+        "rpm",
+        "/tmp/verified-hopper.rpm",
+        { signal: controller.signal },
+      );
+      const privileged = !command.mock.calls[0]?.[1].includes("pkexec");
+      expect(result).toMatchObject(
+        privileged
+          ? {
+              status: "cancelled",
+              cause,
+              failure: {
+                exitCode: 124,
+                stderr: "timed out",
+                completionWindow: {
+                  timeoutMs: 15 * 60_000,
+                  signalDelivered: true,
+                },
+              },
+            }
+          : {
+              status: "failed",
+              failure: {
+                exitCode: 124,
+                stderr: "timed out",
+                censusIncomplete: true,
+                completionWindow: {
+                  timeoutMs: 15 * 60_000,
+                  signalDelivered: false,
+                },
+              },
+            },
+      );
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
+  });
+
+  it("reports an undelivered package stop instead of a bare cancellation", async () => {
+    const directory = await createTestTempDirectory(
+      "rea-package-window-undelivered-",
+    );
+    const host = systemLinuxHopperInstallHost(
+      { XDG_CACHE_HOME: directory },
+      async () => undefined,
+    );
+    const controller = new AbortController();
+    const command = vi
+      .spyOn(boundedCommands, "execFileBoundedOutput")
+      .mockImplementation(async () => {
+        controller.abort(new Error("caller aborted after an undelivered stop"));
+        return {
+          exitCode: null,
+          stdout: "",
+          stderr: "",
+          outputTruncated: false,
+          stopped: "timeout",
+          signalDelivered: false,
+        };
+      });
+    try {
+      expect(
+        await host.installPackage("rpm", "/tmp/verified-hopper.rpm", {
+          signal: controller.signal,
+        }),
+      ).toMatchObject({
+        status: "failed",
+        failure: {
+          exitCode: null,
+          completionWindow: {
+            timeoutMs: 15 * 60_000,
+            signalDelivered: false,
+          },
+        },
+      });
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      command.mockRestore();
+      await host.close?.();
+    }
   });
 });
