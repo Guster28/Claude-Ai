@@ -1865,6 +1865,20 @@ export const PROVIDER_LIFECYCLE_COVERAGE: Readonly<
       ),
     ),
   ),
+  "rea-squirrel-package": inProcess(
+    covered(
+      test(
+        "tests/boundary/mcp/squirrelPackageMcp.test.ts",
+        "advertises inspect_squirrel_package and reads a Setup.exe bundle: %s",
+      ),
+    ),
+    covered(
+      test(
+        "src/application/squirrel/SquirrelPackageService.test.ts",
+        "retains completed Evidence and caller selections on late cancellation",
+      ),
+    ),
+  ),
   "rea-vsix-package": inProcess(
     covered(
       test(

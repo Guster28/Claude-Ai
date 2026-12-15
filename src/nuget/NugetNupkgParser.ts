@@ -4,19 +4,18 @@ import {
   malformedInput,
   unrecognizedInput,
 } from "../domain/parseFailure.js";
-import { Reader, ZipReader, type Entry, type FileEntry } from "@zip.js/zip.js";
+import { ZipReader, type Entry, type FileEntry } from "@zip.js/zip.js";
 import type { Element, Node } from "@xmldom/xmldom";
 
 import {
   assertArtifactReadActive,
   ArtifactReaderFailure,
-  malformedArtifact,
-  malformedArtifactFor,
   zipDirectoryRecords,
   zipEntryNameLimitations,
   throwZipPackageFailure,
   ZIP_READER_OPTIONS,
   Zip64TailReader,
+  ByteSourceZipReader,
   zipEntryPath,
   zipListingCoverage,
   zipLocalRecord,
@@ -108,14 +107,29 @@ const wrapZipFailure = (cause: unknown, compressionMethod?: number): never =>
     compressionMethod,
   );
 
-/** Read one metadata member under max_nuspec_bytes, declared and expanded. */
+/**
+ * Expanded bytes a caller shares between several packages. Each metadata
+ * member is held to what remains before it is expanded, then charged.
+ */
+export interface NupkgMetadataAllowance {
+  readonly remaining: number;
+  charge(bytes: number): void;
+  /** The owner's failure for a member that needs `bytes` more. */
+  refusal(bytes: number): Error;
+}
+
+/**
+ * Read one metadata member under max_nuspec_bytes, declared and expanded, and
+ * under the caller's shared allowance when that has less left.
+ */
 const readMemberBytes = async (
   entry: FileEntry,
   signal: AbortSignal | undefined,
   maximum: number,
   label: string,
+  shared: NupkgMetadataAllowance | undefined,
 ): Promise<Uint8Array> => {
-  const exceeded = (required?: number) =>
+  const ownExceeded = (required?: number) =>
     decodeLimit(
       NUGET_NUPKG_FORMAT,
       `${label} exceeds the ${String(maximum)}-byte budget.`,
@@ -125,8 +139,23 @@ const readMemberBytes = async (
         ...(required === undefined ? {} : { required }),
       },
     );
+  const remaining = shared?.remaining ?? maximum;
+  const declared = zipMemberSize(entry.uncompressedSize);
+  const exceeded =
+    shared === undefined ||
+    remaining >= maximum ||
+    (declared !== null && declared > maximum)
+      ? ownExceeded
+      : (required?: number) => shared.refusal(required ?? remaining + 1);
   try {
-    return await readBoundedZipMember(entry, signal, maximum, exceeded);
+    const bytes = await readBoundedZipMember(
+      entry,
+      signal,
+      Math.min(maximum, remaining),
+      exceeded,
+    );
+    shared?.charge(bytes.length);
+    return bytes;
   } catch (cause: unknown) {
     return wrapZipFailure(cause, entry.compressionMethod);
   }
@@ -437,46 +466,13 @@ const findNuspec = (
   return undefined;
 };
 
-class RandomAccessZipReader extends Reader<undefined> {
-  readonly #source: PrefixedByteSource;
-  readonly #path: string;
-
-  constructor(source: PrefixedByteSource, path: string) {
-    super(undefined);
-    this.#source = source;
-    this.#path = path;
-    this.size = source.size;
-  }
-
-  override async readUint8Array(
-    index: number,
-    length: number,
-  ): Promise<Uint8Array> {
-    const readBytes = Math.min(length, this.size - index);
-    if (readBytes < 0)
-      throw malformedArtifactFor(
-        "zip",
-        "ZIP archive",
-      )(
-        `read at ${String(index)} extends beyond the ${String(this.size)}-byte archive`,
-      );
-    const bytes = await this.#source.readRange(index, readBytes);
-    if (bytes.length !== readBytes)
-      throw new ArtifactReaderFailure(
-        "integrity",
-        `ZIP source ended before its admitted extent: ${this.#path}`,
-        { integrityCheck: "read-coverage" },
-      );
-    return bytes;
-  }
-}
-
 /** Decode one bounded NuGet .nupkg without restore, execution, or network. */
 export const parseNugetNupkg = async (
   source: PrefixedByteSource,
   artifact: { path: string; sha256: string; bytes: number },
   input: InspectNugetNupkgInput,
   signal?: AbortSignal,
+  metadataAllowance?: NupkgMetadataAllowance,
 ): Promise<NugetNupkg> => {
   if (source.size !== artifact.bytes)
     throw malformedInput(
@@ -490,7 +486,7 @@ export const parseNugetNupkg = async (
       "Selected file is not a ZIP archive (NuGet .nupkg).",
     );
   const reader = new ZipReader(
-    new Zip64TailReader(new RandomAccessZipReader(source, artifact.path)),
+    new Zip64TailReader(new ByteSourceZipReader(source, artifact.path)),
     ZIP_READER_OPTIONS,
   );
   const readLocalRange = (at: number, length: number): Promise<Uint8Array> =>
@@ -591,6 +587,7 @@ export const parseNugetNupkg = async (
           zipSignal,
           input.max_nuspec_bytes,
           "OPC relationships member",
+          metadataAllowance,
         ),
         limitations,
       );
@@ -631,6 +628,7 @@ export const parseNugetNupkg = async (
       zipSignal,
       input.max_nuspec_bytes,
       "Selected .nuspec",
+      metadataAllowance,
     );
     const nuspec = {
       path: selected.member.name,
