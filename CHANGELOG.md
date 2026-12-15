@@ -52,6 +52,7 @@
 
 ### Fixes
 
+- Preserve Muse Code configuration peers while removing owned registrations, validate the supported settings version, and normalize inferred or legacy stdio selectors. [#13223](https://github.com/morluto/rea/pull/13223). Thanks @XiaoBinGan. Report an owned registration with missing root version metadata as stale until setup repairs it.
 - Keep the final process capture cleanup update when a delayed live sample arrives while the progress receiver is busy. [#19607](https://github.com/morluto/rea/pull/19607). Thanks @ShuaixinHuang01.
 
 - Preserve captured binary stdout when a producer reuses its write buffer. [#19462](https://github.com/morluto/rea/pull/19462). Thanks @ShuaixinHuang.
