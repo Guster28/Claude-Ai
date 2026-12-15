@@ -528,6 +528,9 @@ questions remain open.
 
 ## Read only the relevant guide
 
+- Reconstructing a spreadsheet-based desktop workflow, including form actions,
+  report dependencies and parity checks: [workbooks](references/workbooks.md)
+
 - Native binaries, managed assemblies, archives, and extraction:
   [references/native-and-artifacts.md](references/native-and-artifacts.md)
 - ASARs, extracted JavaScript, feature tracing, and version comparison:
