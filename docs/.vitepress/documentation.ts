@@ -540,6 +540,11 @@ export const documentationSections = [
         "guides/data/",
       ),
       guideAtRoute(
+        "Offline Cargo manifests",
+        "/cargo-manifests",
+        "guides/data/",
+      ),
+      guideAtRoute(
         "Offline Windows event logs",
         "/evtx-archives",
         "guides/data/",
