@@ -1,5 +1,5 @@
 import { decodeStrictUtf8 } from "../domain/strictUtf8.js";
-import { WabtAdmissionError } from "./WabtAdmissionError.js";
+import { WasmAdmissionError } from "./WasmAdmissionError.js";
 import { AnalysisResourceConstraintError } from "../domain/analysisErrorCore.js";
 import {
   DEFAULT_WASM_INTERFACE_REPRESENTATION_BYTES,
@@ -12,8 +12,8 @@ import type {
   WasmInterfaceSignature,
   WasmInterfaceValueType,
 } from "../domain/wasm/wasmInterface.js";
-import { watString, watStringEnd } from "./WabtString.js";
-import { watCommentEnd } from "./WabtComment.js";
+import { watString, watStringEnd } from "./WatString.js";
+import { watCommentEnd } from "./WatComment.js";
 
 const isWatWhitespace = (text: string, index: number): boolean => {
   const code = text.charCodeAt(index);
@@ -63,6 +63,9 @@ const scanNestedFormEnd = (form: string, start: number): number => {
 };
 
 const scanAtomEnd = (form: string, start: number): number => {
+  // A quoted identifier `$"..."` may contain whitespace and parentheses.
+  if (form.charCodeAt(start) === 0x24 && form.charCodeAt(start + 1) === 0x22)
+    return watStringEnd(form, start + 2);
   let i = start;
   while (i < form.length) {
     const code = form.charCodeAt(i);
@@ -96,7 +99,7 @@ const splitParts = (form: string, maximumBytes?: number): readonly string[] => {
       if (i > start && items[0] === "func" && items.length > 1 && code !== 0x24)
         break;
     }
-    if (i <= start) throw new WabtAdmissionError("malformed_form");
+    if (i <= start) throw new WasmAdmissionError("malformed_form");
     remaining -= 64 + (i - start) * 2;
     if (remaining < 0) new WasmInterfaceBudget(maximumBytes).reserve(limit + 1);
     items.push(form.slice(start, i));
@@ -105,7 +108,7 @@ const splitParts = (form: string, maximumBytes?: number): readonly string[] => {
 };
 const name = (text: string | undefined): string => {
   if (text?.startsWith('"') !== true)
-    throw new WabtAdmissionError("name_missing");
+    throw new WasmAdmissionError("name_missing");
   return decodeStrictUtf8(watString(text, 1).bytes, "preserve");
 };
 const integer = (text: string): string | null => {
@@ -338,7 +341,7 @@ const indexLabel = (
   if (!ctx.ambiguousSpaces.has(space)) {
     ctx.ambiguousSpaces.add(space);
     ctx.result.issues.push(
-      `Ambiguous WABT identifiers in the ${space} index space; named references have unknown identity`,
+      `Ambiguous WAT identifiers in the ${space} index space; named references have unknown identity`,
     );
   }
   labels.set(label, null);
@@ -372,7 +375,7 @@ const addDefinition = (
 const appendImportEntry = (ctx: DecoderContext, formIndex: number): void => {
   const p = ctx.getFormParts(formIndex);
   const body = p[3];
-  if (body === undefined) throw new WabtAdmissionError("incomplete_import");
+  if (body === undefined) throw new WasmAdmissionError("incomplete_import");
   const observed = addDefinition(ctx, ctx.splitGroup(body));
   const entry: WasmInterfaceEntry = {
     direction: "import",
@@ -392,7 +395,7 @@ const appendImportEntry = (ctx: DecoderContext, formIndex: number): void => {
 const appendExportEntry = (ctx: DecoderContext, formIndex: number): void => {
   const p = ctx.getFormParts(formIndex);
   const body = p[2];
-  if (body === undefined) throw new WabtAdmissionError("incomplete_export");
+  if (body === undefined) throw new WasmAdmissionError("incomplete_export");
   const descriptor = ctx.splitGroup(body);
   const kind = toDefinitionKind(descriptor[0] ?? "unknown");
   const space = ctx.definitions.get(kind);
@@ -430,7 +433,7 @@ const readFormHead = (form: string): string | undefined => {
 };
 
 /** Resolve index spaces at the producer, not from retained raw WAT in consumers. */
-const decodeWabtInterface = (
+const decodeWatInterface = (
   forms: readonly string[],
   result: WasmInterface,
   maximumBytes: number | undefined,
@@ -500,13 +503,13 @@ const decodeWabtInterface = (
 };
 
 /** New typed coverage may be incomplete without discarding existing decoded WAT Evidence. */
-export const parseWabtInterface = (
+export const parseWatInterface = (
   forms: readonly string[],
   maximumBytes?: number,
 ): WasmInterface => {
   const result: WasmInterface = { state: "complete", entries: [], issues: [] };
   try {
-    return decodeWabtInterface(forms, result, maximumBytes);
+    return decodeWatInterface(forms, result, maximumBytes);
   } catch (cause: unknown) {
     if (!(cause instanceof AnalysisResourceConstraintError)) throw cause;
     result.state = "partial";

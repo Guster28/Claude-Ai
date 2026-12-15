@@ -19,10 +19,11 @@ import { wasmArtifactSchema } from "../../../src/domain/wasm/wasmArtifact.js";
 import { observeProcessStartIdentity } from "../../../src/process/ProcessOwnershipObservation.js";
 import { createTestTempDirectory } from "../../fixtures/temporaryDirectory.js";
 import { cliTest } from "../../support/cli/cliFixture.js";
+import { moduleWasmBytes } from "../../fixtures/wasm/artifact.js";
 
-const tools = ["wasm-validate", "wasm-objdump", "wasm2wat"] as const;
+const TOOL = "wasm-tools";
 const commandTraceSchema = z.object({
-  tool: z.enum(tools),
+  arguments: z.array(z.string()),
   pid: z.int().positive(),
   cwd: z.string(),
   run_id: z.string(),
@@ -32,61 +33,64 @@ const commandTraceSchema = z.object({
 const fixtureUrl = (name: string) =>
   fileURLToPath(new URL(`../../fixtures/wasm/${name}`, import.meta.url));
 
-/** Real shell/Node launchers with authored WABT output, not installed WABT engines. */
+/** Real shell/Node launchers with authored wasm-tools output, not an installed wasm-tools. */
 const createFixture = async () => {
-  const root = await createTestTempDirectory("rea-wabt-launcher-");
+  const root = await createTestTempDirectory("rea-wasm-tools-launcher-");
   const artifact = join(root, "selected module.wasm");
   const hold = join(root, "hold-decoder");
   const trace = join(root, "commands.jsonl");
   const scratch = join(root, "scratch");
-  const runner = join(root, "wabt-runner.cjs");
+  const runner = join(root, "wasm-tools-runner.cjs");
   await mkdir(scratch);
-  const bytes = Buffer.from(
-    "0061736d01000000010401600000020b0103656e7603666f6f0000030201000503010001071002066d656d6f727902000372756e00010a0601040001010b000c04746573747061796c6f6164",
-    "hex",
-  );
+  // The objdump parser corroborates every header with these exact bytes.
+  const bytes = moduleWasmBytes();
   await writeFile(artifact, bytes);
   await writeFile(
     runner,
     `
     const fs = require("node:fs");
-    const tool = process.argv[2];
-    const version = process.argv[3] === "--version";
+    const args = process.argv.slice(2);
+    const version = args[0] === "--version";
     const snapshot_sha256 = version ? null : require("node:crypto").createHash("sha256").update(fs.readFileSync("module.wasm")).digest("hex");
-    fs.appendFileSync(process.env.REA_WABT_TEST_TRACE, JSON.stringify({ tool, pid: process.pid, version, cwd: process.cwd(), run_id: process.env.REA_PROCESS_RUN_ID, snapshot_sha256 }) + "\\n");
+    fs.appendFileSync(process.env.REA_WASM_TOOLS_TEST_TRACE, JSON.stringify({ arguments: args, pid: process.pid, version, cwd: process.cwd(), run_id: process.env.REA_PROCESS_RUN_ID, snapshot_sha256 }) + "\\n");
+    const reply = (variable) => process.stdout.write(fs.readFileSync(process.env[variable]));
     if (version) {
-      process.stdout.write("1.0.42\\n");
-      if (tool === "wasm-validate" && process.env.REA_WABT_TEST_REVOKE_COMMAND)
-        fs.chmodSync(process.env.REA_WABT_TEST_REVOKE_COMMAND, 0);
+      process.stdout.write("wasm-tools 1.264.0\\n");
+      if (process.env.REA_WASM_TOOLS_TEST_REVOKE_COMMAND)
+        fs.chmodSync(process.env.REA_WASM_TOOLS_TEST_REVOKE_COMMAND, 0);
     }
-    else if (tool === "wasm-objdump") { process.stdout.write(fs.readFileSync(process.env.REA_WABT_TEST_DUMP)); }
-    else if (tool === "wasm2wat") {
-      const decode = () => process.stdout.write(fs.readFileSync(process.env.REA_WABT_TEST_WAT));
-      if (fs.existsSync(process.env.REA_WABT_TEST_HOLD)) {
+    else if (args[0] === "objdump") reply("REA_WASM_TOOLS_TEST_DUMP");
+    else if (args[0] === "print" && args.includes("--skeleton")) reply("REA_WASM_TOOLS_TEST_SKELETON");
+    else if (args[0] === "print") {
+      const decode = () => reply("REA_WASM_TOOLS_TEST_WAT");
+      if (fs.existsSync(process.env.REA_WASM_TOOLS_TEST_HOLD)) {
         setTimeout(decode, 4000);
       } else { decode(); }
     }
   `,
   );
+  /** Install one wasm-tools shim in `directory` and return its path. */
   const install = async (directory: string, decoy = false) => {
     await mkdir(directory, { recursive: true });
-    for (const tool of tools)
-      await writeFile(
-        join(directory, tool),
-        decoy
-          ? "#!/bin/sh\nprintf 'unselected-decoy\\n'\n"
-          : `#!/bin/sh\nexec "$REA_WABT_TEST_NODE" "$REA_WABT_TEST_RUNNER" "${tool}" "$@"\n`,
-        { mode: 0o700 },
-      );
+    const path = join(directory, TOOL);
+    await writeFile(
+      path,
+      decoy
+        ? "#!/bin/sh\nprintf 'unselected-decoy\\n'\n"
+        : `#!/bin/sh\nexec "$REA_WASM_TOOLS_TEST_NODE" "$REA_WASM_TOOLS_TEST_RUNNER" "$@"\n`,
+      { mode: 0o700 },
+    );
+    return path;
   };
   const environment = {
     ...process.env,
-    REA_WABT_TEST_NODE: process.execPath,
-    REA_WABT_TEST_RUNNER: runner,
-    REA_WABT_TEST_DUMP: fixtureUrl("objdump.txt"),
-    REA_WABT_TEST_WAT: fixtureUrl("decoded.wat"),
-    REA_WABT_TEST_HOLD: hold,
-    REA_WABT_TEST_TRACE: trace,
+    REA_WASM_TOOLS_TEST_NODE: process.execPath,
+    REA_WASM_TOOLS_TEST_RUNNER: runner,
+    REA_WASM_TOOLS_TEST_DUMP: fixtureUrl("objdump.txt"),
+    REA_WASM_TOOLS_TEST_WAT: fixtureUrl("decoded.wat"),
+    REA_WASM_TOOLS_TEST_SKELETON: fixtureUrl("skeleton.wat"),
+    REA_WASM_TOOLS_TEST_HOLD: hold,
+    REA_WASM_TOOLS_TEST_TRACE: trace,
     TMPDIR: scratch,
     TMP: scratch,
     TEMP: scratch,
@@ -104,11 +108,12 @@ const createFixture = async () => {
 };
 
 cliTest.skipIf(process.platform === "win32")(
-  "cleans up real selected WABT interpreter shims after a command deadline",
+  "cleans up a real selected wasm-tools interpreter shim after a command deadline",
   async ({ cli }) => {
     const fixture = await createFixture();
-    const selected = join(fixture.root, "selected tools");
-    await fixture.install(selected);
+    const selected = await fixture.install(
+      join(fixture.root, "selected tools"),
+    );
     const invoke = (timeout: number) =>
       cli.run({
         arguments: [
@@ -120,7 +125,7 @@ cliTest.skipIf(process.platform === "win32")(
         ],
         environment: {
           ...fixture.environment,
-          REA_WABT_BIN_DIRECTORY: selected,
+          REA_WASM_TOOLS_PATH: selected,
         },
       });
     const control = await invoke(10_000);
@@ -135,13 +140,17 @@ cliTest.skipIf(process.platform === "win32")(
       .trim()
       .split("\n")
       .map((line) => commandTraceSchema.parse(JSON.parse(line)));
-    expect(trace.length).toBeGreaterThan(0);
+    // One version probe, then the five profile commands.
+    expect(trace.map((command) => command.arguments)).toEqual([
+      ["--version"],
+      ...report.tool_profile.commands.map((command) => command.arguments),
+    ]);
     expect(new Set(trace.map(({ cwd }) => cwd)).size).toBe(1);
     for (const command of trace) {
-      expect(command.cwd.startsWith(join(fixture.scratch, "rea-wabt-"))).toBe(
-        true,
-      );
-      expect(command.run_id).toMatch(/^rea-wabt-/u);
+      expect(
+        command.cwd.startsWith(join(fixture.scratch, "rea-wasm-tools-")),
+      ).toBe(true);
+      expect(command.run_id).toMatch(/^rea-wasm-tools-/u);
       expect(command.snapshot_sha256).toBe(
         command.version ? null : report.artifact.sha256,
       );
@@ -176,7 +185,9 @@ cliTest.skipIf(process.platform === "win32")(
         .split("\n")
         .map((line) => commandTraceSchema.parse(JSON.parse(line)));
       const decoder = commands.findLast(
-        (command) => command.tool === "wasm2wat" && !command.version,
+        (command) =>
+          command.arguments[0] === "print" &&
+          !command.arguments.includes("--skeleton"),
       );
       if (decoder === undefined)
         throw new Error("No decoder process was observed");
@@ -190,19 +201,17 @@ cliTest.skipIf(process.platform === "win32")(
 );
 
 cliTest.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-  "retains completed WABT version output when its post-command fingerprint read is denied",
+  "retains completed wasm-tools version output when its post-command fingerprint read is denied",
   async ({ cli }) => {
     const fixture = await createFixture();
-    const selected = join(fixture.root, "tools");
-    await fixture.install(selected);
-    const revoked = join(selected, "wasm-validate");
+    const revoked = await fixture.install(join(fixture.root, "tools"));
     try {
       const invocation = await cli.run({
         arguments: ["inspect-wasm-artifact", fixture.artifact, "--json"],
         environment: {
           ...fixture.environment,
-          REA_WABT_BIN_DIRECTORY: selected,
-          REA_WABT_TEST_REVOKE_COMMAND: revoked,
+          REA_WASM_TOOLS_PATH: revoked,
+          REA_WASM_TOOLS_TEST_REVOKE_COMMAND: revoked,
         },
       });
       expect(invocation.exitCode, invocation.stderr).toBe(1);
@@ -211,7 +220,7 @@ cliTest.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         code: "capability_unavailable",
         details: {
           captured_output: {
-            stdout: "1.0.42\n",
+            stdout: "wasm-tools 1.264.0\n",
             stderr: "",
             truncated: false,
             exit_code: 0,
@@ -230,32 +239,32 @@ cliTest.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
 );
 
 cliTest.skipIf(process.platform === "win32")(
-  "launches selected WABT symlinks with their own sibling resources and fingerprints canonical tools",
+  "launches a selected wasm-tools symlink with its own sibling resources and fingerprints the canonical executable",
   async ({ cli }) => {
     const fixture = await createFixture();
     const targets = join(fixture.root, "canonical tools");
     const selected = join(fixture.root, "selected links");
-    await fixture.install(targets);
+    const target = await fixture.install(targets);
     await mkdir(selected);
+    // Only the selected link's directory holds this resource, so the shim
+    // runs only when REA launches the selected path rather than its target.
     await writeFile(
-      join(selected, "wabt-environment"),
+      join(selected, "wasm-tools-environment"),
       "# selected installation resource\n",
     );
-    for (const tool of tools) {
-      const target = join(targets, tool);
-      const script = await readFile(target, "utf8");
-      await writeFile(
-        target,
-        script.replace(
-          "#!/bin/sh\n",
-          '#!/bin/sh\n. "${0%/*}/wabt-environment"\n',
-        ),
-      );
-      await symlink(target, join(selected, tool));
-    }
+    const script = await readFile(target, "utf8");
+    await writeFile(
+      target,
+      script.replace(
+        "#!/bin/sh\n",
+        '#!/bin/sh\n. "${0%/*}/wasm-tools-environment"\n',
+      ),
+    );
+    const link = join(selected, TOOL);
+    await symlink(target, link);
     const invocation = await cli.run({
       arguments: ["inspect-wasm-artifact", fixture.artifact, "--json"],
-      environment: { ...fixture.environment, REA_WABT_BIN_DIRECTORY: selected },
+      environment: { ...fixture.environment, REA_WASM_TOOLS_PATH: link },
     });
     expect(
       invocation.exitCode,
@@ -265,7 +274,7 @@ cliTest.skipIf(process.platform === "win32")(
       parseEvidence(invocation.json).normalized_result,
     );
     expect(report.tool_profile.commands.map(({ path }) => path)).toEqual(
-      tools.map((tool) => join(targets, tool)),
+      report.tool_profile.commands.map(() => target),
     );
     for (const command of report.tool_profile.commands)
       expect(command.sha256).toBe(
@@ -279,20 +288,19 @@ cliTest.skipIf(process.platform === "win32")(
 );
 
 cliTest.skipIf(process.platform === "win32")(
-  "selects a WABT directory through literal symlink and parent traversal",
+  "selects a wasm-tools path through literal symlink and parent traversal",
   async ({ cli }) => {
     const fixture = await createFixture();
     const intended = join(fixture.root, "intended");
     await mkdir(join(intended, "nested"), { recursive: true });
     await symlink(join(intended, "nested"), join(fixture.root, "alias"));
-    const selected = join(intended, "tools");
-    await fixture.install(selected);
-    await fixture.install(join(fixture.root, "tools"), true);
+    const selected = await fixture.install(join(intended, "tools"));
+    const decoy = await fixture.install(join(fixture.root, "tools"), true);
     const invocation = await cli.run({
       arguments: ["inspect-wasm-artifact", fixture.artifact, "--json"],
       environment: {
         ...fixture.environment,
-        REA_WABT_BIN_DIRECTORY: `${fixture.root}/alias/../tools`,
+        REA_WASM_TOOLS_PATH: `${fixture.root}/alias/../tools/${TOOL}`,
       },
     });
     expect(
@@ -303,7 +311,7 @@ cliTest.skipIf(process.platform === "win32")(
       parseEvidence(invocation.json).normalized_result,
     );
     expect(report.tool_profile.commands.map(({ path }) => path)).toEqual(
-      tools.map((tool) => join(selected, tool)),
+      report.tool_profile.commands.map(() => selected),
     );
     for (const command of report.tool_profile.commands)
       expect(command.sha256).toBe(
@@ -314,8 +322,6 @@ cliTest.skipIf(process.platform === "win32")(
     expect(report.artifact.path).toBe(fixture.artifact);
     expect((await readFile(fixture.artifact)).equals(fixture.bytes)).toBe(true);
     expect(await readdir(fixture.scratch)).toEqual([]);
-    await expect(
-      access(join(fixture.root, "tools", "wasm-validate")),
-    ).resolves.toBeUndefined();
+    await expect(access(decoy)).resolves.toBeUndefined();
   },
 );

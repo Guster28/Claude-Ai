@@ -1,4 +1,4 @@
-import { WabtAdmissionError } from "./WabtAdmissionError.js";
+import { WasmAdmissionError } from "./WasmAdmissionError.js";
 
 /** Locate a WAT string's exclusive end without decoding or copying its payload. */
 export const watStringEnd = (form: string, start: number): number => {
@@ -11,8 +11,11 @@ export const watStringEnd = (form: string, start: number): number => {
     while (escapes > start && form[escapes - 1] === "\\") escapes--;
     if ((end - escapes) % 2 === 0) return end + 1;
   }
-  throw new WabtAdmissionError("incomplete_string");
+  throw new WasmAdmissionError("incomplete_string");
 };
+
+/** `u{hexnum}` after a backslash; one digit per step keeps matching linear. */
+const UNICODE_ESCAPE = /u\{([\da-f](?:_?[\da-f])*)\}/iuy;
 
 /** Decode a producer WAT string only where its bytes are interpreted. */
 export const watString = (form: string, start: number) => {
@@ -33,25 +36,42 @@ export const watString = (form: string, start: number) => {
     if (/^[\da-f]{2}$/iu.test(hex)) {
       bytes[length++] = Number.parseInt(hex, 16);
       index += 3;
-    } else {
-      const escape = name[index + 1];
-      const value =
-        escape === "t"
-          ? 9
-          : escape === "n"
-            ? 10
-            : escape === "r"
-              ? 13
-              : escape === '"'
-                ? 34
+      continue;
+    }
+    // The WAT `\u{hexnum}` escape names one Unicode scalar value, encoded as
+    // UTF-8; wasm-tools prints every non-printable character this way.
+    UNICODE_ESCAPE.lastIndex = index + 1;
+    const unicode = UNICODE_ESCAPE.exec(name);
+    if (unicode !== null) {
+      const value = Number.parseInt(unicode[1]!.replaceAll("_", ""), 16);
+      if (
+        !Number.isSafeInteger(value) ||
+        value >= 0x11_0000 ||
+        (value >= 0xd800 && value < 0xe000)
+      )
+        throw new WasmAdmissionError("unsupported_escape");
+      length += bytes.write(String.fromCodePoint(value), length, "utf8");
+      index += 1 + unicode[0].length;
+      continue;
+    }
+    const escape = name[index + 1];
+    const value =
+      escape === "t"
+        ? 9
+        : escape === "n"
+          ? 10
+          : escape === "r"
+            ? 13
+            : escape === '"'
+              ? 34
+              : escape === "'"
+                ? 39
                 : escape === "\\"
                   ? 92
                   : undefined;
-      if (value === undefined)
-        throw new WabtAdmissionError("unsupported_escape");
-      bytes[length++] = value;
-      index += 2;
-    }
+    if (value === undefined) throw new WasmAdmissionError("unsupported_escape");
+    bytes[length++] = value;
+    index += 2;
   }
   return { bytes: bytes.subarray(0, length), end };
 };

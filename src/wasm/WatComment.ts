@@ -1,4 +1,4 @@
-import { WabtAdmissionError } from "./WabtAdmissionError.js";
+import { WasmAdmissionError } from "./WasmAdmissionError.js";
 
 /** Skip a WAT comment without interpreting its punctuation as forms or strings. */
 export const watCommentEnd = (
@@ -26,5 +26,5 @@ export const watCommentEnd = (
       index++;
     }
   }
-  throw new WabtAdmissionError("incomplete_comment");
+  throw new WasmAdmissionError("incomplete_comment");
 };

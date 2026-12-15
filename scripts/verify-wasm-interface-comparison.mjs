@@ -1,22 +1,26 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
-import { join, resolve, isAbsolute } from "node:path";
-import { promisify } from "node:util";
+import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { parseEvidence } from "../dist/domain/evidence.js";
+import { selectWasmToolsCommand } from "../dist/process/wasmToolsCommand.js";
 import { requireMcpOutput } from "./lib/mcp-verifier-results.mjs";
+import { createOwnedMcpStdioTransport } from "./lib/owned-mcp-stdio.mjs";
+import { createVerifierCommands } from "./lib/verify-commands.mjs";
 import {
   VerifierFixture,
   withVerifierFixture,
 } from "./lib/verifier-fixture.mjs";
 import { completeEvidenceClient } from "./lib/complete-evidence.mjs";
 
-const execute = promisify(execFile);
-const bin = process.env.REA_WABT_BIN_DIRECTORY;
-if (!isAbsolute(bin ?? ""))
-  throw new Error("Supply absolute REA_WABT_BIN_DIRECTORY with WABT 1.0.42");
+// Assemble fixtures with the same wasm-tools REA selects for inspection.
+const selection = selectWasmToolsCommand(process.env);
+if (selection.status !== "selected")
+  throw new Error(
+    selection.status === "invalid-setting"
+      ? `REA_WASM_TOOLS_PATH must be an absolute path to the wasm-tools executable (got ${JSON.stringify(selection.configured)}).`
+      : `wasm-tools was not found (checked ${selection.checked.join(", ")}). Install it with brew install wasm-tools, or set absolute REA_WASM_TOOLS_PATH to its executable.`,
+  );
 const rootFixture = await VerifierFixture.open({
   prefix: "rea-wasm-interface-real-",
   private: false,
@@ -24,10 +28,11 @@ const rootFixture = await VerifierFixture.open({
 const root = rootFixture.path;
 const cli = resolve("scripts/rea.mjs");
 const environment = { ...process.env };
+const commands = await createVerifierCommands();
 const command = async (file, args) =>
   (
-    await execute(file, args, {
-      env: environment,
+    await commands.exec(file, args, {
+      env: { ...environment, RUST_LOG: "off" },
       cwd: root,
       timeout: 120000,
       maxBuffer: 64 * 1024 * 1024,
@@ -39,23 +44,20 @@ const client = completeEvidenceClient(
     version: "1",
   }),
 );
-const transport = new StdioClientTransport({
+const transport = await createOwnedMcpStdioTransport({
   command: process.execPath,
-  args: [cli, "mcp"],
-  env: environment,
-  stderr: "pipe",
+  arguments: [cli, "mcp"],
+  hostEnvironment: environment,
+  cwd: process.cwd(),
+  expectedCommand: null,
+  sweepTokenOwnedProcesses: true,
 });
 const source = (parameter) =>
   `(module (type (func (param ${parameter}) (result i64))) (import "env" "f" (func (type 0))) (table 1 3 funcref) (memory 1 2) (global (mut i64) (i64.const 0)) (tag (param i32)) (export "run\\22\\ef\\bb\\bf" (func 0)) (export "table" (table 0)) (export "memory" (memory 0)) (export "global" (global 0)) (export "tag" (tag 0)))`;
 const assemble = async (name, wat) => {
   await writeFile(join(root, `${name}.wat`), wat);
   const path = join(root, `${name}.wasm`);
-  await command(join(bin, "wat2wasm"), [
-    "--enable-all",
-    `${name}.wat`,
-    "-o",
-    path,
-  ]);
+  await command(selection.path, ["parse", `${name}.wat`, "-o", path]);
   return path;
 };
 const inspect = async (path) => {
@@ -95,13 +97,14 @@ const compare = async (left, right, scope = "both") => {
   assert.deepEqual(local, mcp);
   return mcp.normalized_result;
 };
-// The root is removed only after the MCP client confirms it closed.
+// The root is removed only after the MCP client and every command it started
+// have confirmed closed.
 rootFixture.releaseAfter(() => client.close());
+rootFixture.releaseAfter(() => transport.close());
+rootFixture.releaseAfter(() => commands.close());
 await withVerifierFixture(rootFixture, async () => {
-  assert.equal(
-    (await command(join(bin, "wat2wasm"), ["--version"])).trim(),
-    "1.0.42",
-  );
+  const toolchain = (await command(selection.path, ["--version"])).trim();
+  assert.match(toolchain, /^wasm-tools \d+\.\d+\.\d+/u);
   await client.connect(transport);
   const path = await assemble("baseline", source("i32"));
   const original = await readFile(path);
@@ -195,7 +198,7 @@ await withVerifierFixture(rootFixture, async () => {
     JSON.stringify(
       {
         verified: true,
-        toolchain: "WABT 1.0.42",
+        toolchain,
         transport: "compiled CLI + stdio MCP",
         interface_fact_bytes: Buffer.byteLength(
           JSON.stringify(left.normalized_result.interface),

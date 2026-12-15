@@ -51,7 +51,7 @@ export const registerWasmCommands = (
     logger,
     wasmArtifactModule.contract,
     {
-      description: "Inspect an explicit local WASM artifact with WABT",
+      description: "Inspect an explicit local WASM artifact with wasm-tools",
       positionals: ["path"],
       callerPaths: ["path", "glue_paths", "candidate_paths"],
       fields: {
@@ -70,6 +70,6 @@ export const registerWasmCommands = (
           "One-shot output is complete Evidence; this command has no summary delivery",
       },
     },
-    inspectWithService(() => service, "wabt-artifact"),
+    inspectWithService(() => service, "wasm-tools-artifact"),
   );
 };

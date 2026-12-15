@@ -23,10 +23,30 @@ export const PERSISTED_SETTINGS = [
   "REA_GHIDRA_NATIVEAOT_JAR",
   "REA_ILSPY_CMD_PATH",
   "HOPPER_LAUNCHER_PATH",
-  "REA_WABT_BIN_DIRECTORY",
+  "REA_WASM_TOOLS_PATH",
 ] as const;
 
 export type PersistedSetting = (typeof PERSISTED_SETTINGS)[number];
+
+/**
+ * Settings REA no longer reads. A saved value still parses and survives
+ * rewrites, so an older configuration keeps loading; it can be removed with
+ * `rea config --unset` but not set again. Doctor reports it as unused.
+ */
+export const RETIRED_SETTINGS = ["REA_WABT_BIN_DIRECTORY"] as const;
+
+export type RetiredSetting = (typeof RETIRED_SETTINGS)[number];
+
+/** The replacement each retired setting points people to. */
+export const RETIRED_SETTING_GUIDANCE: Readonly<
+  Record<RetiredSetting, string>
+> = {
+  REA_WABT_BIN_DIRECTORY:
+    "is retired: WebAssembly inspection now runs wasm-tools (brew install wasm-tools), found on PATH or at /opt/homebrew/bin/wasm-tools; set REA_WASM_TOOLS_PATH to choose another copy, and remove this one with rea config --unset REA_WABT_BIN_DIRECTORY",
+};
+
+export const isRetiredSetting = (name: string): name is RetiredSetting =>
+  (RETIRED_SETTINGS as readonly string[]).includes(name);
 
 /**
  * Absolute paths whose environment value the owning provider admits, so a
@@ -35,11 +55,15 @@ export type PersistedSetting = (typeof PERSISTED_SETTINGS)[number];
  */
 const PROVIDER_OWNED_ABSOLUTE_SETTINGS = [
   "REA_JADX_MCP_JAR",
-  "REA_WABT_BIN_DIRECTORY",
+  "REA_WASM_TOOLS_PATH",
 ] as const satisfies readonly PersistedSetting[];
-export type UserSettings = Partial<Record<PersistedSetting, string>>;
+export type UserSettings = Partial<
+  Record<PersistedSetting | RetiredSetting, string>
+>;
 
-type RawUserConfig = Partial<Record<PersistedSetting, unknown>>;
+type RawUserConfig = Partial<
+  Record<PersistedSetting | RetiredSetting, unknown>
+>;
 
 /**
  * Parse and validate the persisted settings. Unknown keys and non-string
@@ -64,7 +88,10 @@ export const parseUserConfig = (
   const settings: Array<{ setting: string; constraint: string }> = [];
   const parsed: UserSettings = {};
   for (const [key, value] of Object.entries(raw as RawUserConfig)) {
-    if (!(PERSISTED_SETTINGS as readonly string[]).includes(key)) {
+    if (
+      !(PERSISTED_SETTINGS as readonly string[]).includes(key) &&
+      !isRetiredSetting(key)
+    ) {
       settings.push({
         setting: key,
         constraint:

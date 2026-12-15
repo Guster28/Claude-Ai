@@ -51,7 +51,7 @@ const signature = z.discriminatedUnion("kind", [
   }),
 ]);
 
-/** Typed observations decoded once at the WABT producer boundary. */
+/** Typed observations decoded once at the WAT producer boundary. */
 export const wasmInterfaceSchema = z.object({
   state: knownCoverageStatusSchema,
   entries: z.array(
