@@ -44,7 +44,8 @@ interface JavaScriptStaticReferenceState {
     | "dynamic-import"
     | "require"
     | "worker"
-    | "service-worker";
+    | "service-worker"
+    | "worklet";
   readonly module_key: string | null;
   /** Recovered factory runtime; absent when no bundler factory runtime was recovered. */
   readonly module_runtime?: string;
@@ -66,7 +67,7 @@ interface JavaScriptStaticReferenceState {
   readonly location: JavaScriptSourceRange;
 }
 
-/** A statically visible module, worker, or service-worker reference. */
+/** A statically visible module, worker, service-worker, or worklet reference. */
 export type JavaScriptStaticReference = JavaScriptStaticReferenceState &
   (
     | { readonly specifier: string; readonly expression: null }
