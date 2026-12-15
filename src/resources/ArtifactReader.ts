@@ -270,6 +270,7 @@ export interface ArtifactReader {
     | "lua-bytecode"
     | "mega-drive-rom"
     | "n64-rom"
+    | "psp-pbp"
     | "psx-exe"
     | "godot-pck"
     | "unityfs"
