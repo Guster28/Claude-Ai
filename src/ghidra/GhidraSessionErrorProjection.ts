@@ -70,7 +70,17 @@ import {
 import type { GhidraSessionSource } from "./GhidraProviderCapabilities.js";
 import {
   GHIDRA_STARTUP_DEADLINE_ELAPSED,
+  isGhidraAnalysisTimeoutFailure,
+  isGhidraAdmissionFailure,
+  isGhidraCancelledFailure,
+  isGhidraCheckpointFailure,
   isGhidraInputFailureCode,
+  isGhidraProcessFailure,
+  isGhidraProcessOrProtocolFailure,
+  isGhidraProtocolFailure,
+  isGhidraRemoteFailure,
+  isGhidraStartFailure,
+  isGhidraTimeoutFailure,
   isGhidraTypeEditRefusalCode,
   isGhidraCParserLimitCode,
   isGhidraRemoteCancellation,
@@ -177,7 +187,7 @@ const projectPrimarySessionError = (
   // is already the caller-facing refusal with its setting and allowed values.
   if (failure.configurationFailure !== undefined)
     return failure.configurationFailure;
-  if (failure.kind === "checkpoint") {
+  if (isGhidraCheckpointFailure(failure)) {
     if (failure.cause instanceof GhidraCheckpointBusyError)
       return new AnalysisCapabilityUnavailableError(
         "ghidra",
@@ -268,7 +278,7 @@ const projectPrimarySessionError = (
       { ...context, integrityCheck: physicalCause.integrityCheck },
     );
   if (
-    failure.kind === "admission" &&
+    isGhidraAdmissionFailure(failure) &&
     failure.cause instanceof GhidraAdmissionError &&
     (failure.cause.code === "import_identity_unavailable" ||
       failure.cause.code === "import_identity_mismatch")
@@ -295,10 +305,9 @@ const projectPrimarySessionError = (
   }
   // A well-formed address that lacks one exact source offset keeps the
   // bridge's reason and the caller's exact spelling, not schema advice.
-  const fileOffset =
-    failure.kind === "remote"
-      ? ghidraFileOffsetOutcome(failure.remoteCode)
-      : undefined;
+  const fileOffset = isGhidraRemoteFailure(failure)
+    ? ghidraFileOffsetOutcome(failure.remoteCode)
+    : undefined;
   if (fileOffset !== undefined)
     return ghidraFileOffsetUnavailable(
       operation,
@@ -310,7 +319,7 @@ const projectPrimarySessionError = (
   // A schema-valid cursor for another bound context is not a malformed
   // argument. The one-way digest cannot name the differing component.
   if (
-    failure.kind === "remote" &&
+    isGhidraRemoteFailure(failure) &&
     isGhidraSearchCursorMismatchFor(operation, failure.remoteCode)
   )
     return ghidraSearchCursorMismatch(
@@ -321,7 +330,7 @@ const projectPrimarySessionError = (
     );
   if (
     operation === "annotate_native_function" &&
-    failure.kind === "remote" &&
+    isGhidraRemoteFailure(failure) &&
     failure.remoteCode === "invalid_function_name"
   )
     return new AnalysisInputError(operation, context, [
@@ -334,10 +343,9 @@ const projectPrimarySessionError = (
     context,
   );
   if (overLimit !== undefined) return overLimit;
-  const typeEdit =
-    failure.kind === "remote"
-      ? ghidraTypeEditRefusal(operation, failure.remoteCode)
-      : undefined;
+  const typeEdit = isGhidraRemoteFailure(failure)
+    ? ghidraTypeEditRefusal(operation, failure.remoteCode)
+    : undefined;
   if (typeEdit !== undefined)
     return new AnalysisInputError(
       operation,
@@ -359,7 +367,7 @@ const projectPrimarySessionError = (
       ],
     );
   if (
-    failure.kind === "remote" &&
+    isGhidraRemoteFailure(failure) &&
     (failure.remoteCode === "procedure_not_found" ||
       failure.remoteCode === "file_offset_unmapped" ||
       failure.remoteCode === "procedure_ambiguous" ||
@@ -476,7 +484,10 @@ const projectPrimarySessionError = (
       ],
     );
   }
-  if (failure.kind === "cancelled" || isGhidraRemoteCancellation(failure)) {
+  if (
+    isGhidraCancelledFailure(failure) ||
+    isGhidraRemoteCancellation(failure)
+  ) {
     const { cause: _failure, ...cancellationContext } = context;
     return cancelledBy(
       operation,
@@ -488,7 +499,10 @@ const projectPrimarySessionError = (
       cancellationContext,
     );
   }
-  if (failure.kind === "remote" && failure.remoteCode === "decompile_failed")
+  if (
+    isGhidraRemoteFailure(failure) &&
+    failure.remoteCode === "decompile_failed"
+  )
     return new ProviderAdapterError("ghidra", operation, {
       ...context,
       related: { operations: ["analyze_function"] },
@@ -505,7 +519,7 @@ const projectPrimarySessionError = (
   // available. Only a continuing caller can reuse the session, and only when
   // no caller cancellation closed it while the timeout settled.
   if (
-    failure.kind === "remote" &&
+    isGhidraRemoteFailure(failure) &&
     failure.remoteCode === "decompile_timed_out" &&
     limits.ghidraDecompileTimeoutSeconds !== undefined
   ) {
@@ -539,14 +553,14 @@ const projectPrimarySessionError = (
       },
     );
   }
-  if (failure.kind === "analysis_timeout")
+  if (isGhidraAnalysisTimeoutFailure(failure))
     return new AnalysisTimeoutError(
       operation,
       failure.timeoutMs ?? limits.ghidraStartupTimeoutMs,
       context,
     );
   if (
-    failure.kind === "remote" &&
+    isGhidraRemoteFailure(failure) &&
     failure.remoteCode === "regex_stack_exhausted"
   ) {
     const outcome = ghidraRequestOutcome(
@@ -571,7 +585,7 @@ const projectPrimarySessionError = (
     );
   }
   if (
-    failure.kind === "remote" &&
+    isGhidraRemoteFailure(failure) &&
     failure.remoteCode === "invalid_regex_pattern"
   ) {
     const field =
@@ -587,7 +601,7 @@ const projectPrimarySessionError = (
   }
   // The bridge reports not_found only for a `document` that is not the
   // open program; the caller selects the current one.
-  if (failure.kind === "remote" && failure.remoteCode === "not_found")
+  if (isGhidraRemoteFailure(failure) && failure.remoteCode === "not_found")
     return new AnalysisInputError(
       operation,
       {
@@ -619,7 +633,7 @@ const projectPrimarySessionError = (
   // A lookup the bridge could not resolve is a valid request about the
   // current inventory; only a request the bridge rejected as malformed is
   // left to the input schema.
-  if (failure.kind === "remote" && failure.remoteCode === "ambiguous")
+  if (isGhidraRemoteFailure(failure) && failure.remoteCode === "ambiguous")
     return new AnalysisInputError(
       operation,
       {
@@ -658,11 +672,17 @@ const projectPrimarySessionError = (
       },
       [{ path: [], reason: "invalid_value", message: failure.message }],
     );
-  if (failure.kind === "remote" && isGhidraInputFailureCode(failure.remoteCode))
+  if (
+    isGhidraRemoteFailure(failure) &&
+    isGhidraInputFailureCode(failure.remoteCode)
+  )
     return new AnalysisInputError(operation, context, [
       { path: [], reason: "invalid_value", message: failure.message },
     ]);
-  if (failure.kind === "remote" && failure.remoteCode === "method_unavailable")
+  if (
+    isGhidraRemoteFailure(failure) &&
+    failure.remoteCode === "method_unavailable"
+  )
     return new AnalysisCapabilityUnavailableError(
       "ghidra",
       operation,
@@ -670,10 +690,10 @@ const projectPrimarySessionError = (
       context,
     );
   const output =
-    failure.kind === "start" ||
-    failure.kind === "process" ||
-    failure.kind === "protocol" ||
-    failure.kind === "timeout"
+    isGhidraStartFailure(failure) ||
+    isGhidraProcessFailure(failure) ||
+    isGhidraProtocolFailure(failure) ||
+    isGhidraTimeoutFailure(failure)
       ? readGhidraFailureOutput(failure.diagnostics.failure_output)
       : undefined;
   const memoryFailure = projectObservedJvmMemoryFailure(
@@ -739,7 +759,7 @@ const projectPrimarySessionError = (
     uncertainty,
   });
   if (killed !== undefined) return killed;
-  if (failure.kind === "timeout") {
+  if (isGhidraTimeoutFailure(failure)) {
     const timeoutMs = failure.timeoutMs ?? limits.ghidraStartupTimeoutMs;
     const guidance =
       failure.message === GHIDRA_STARTUP_DEADLINE_ELAPSED
@@ -1150,7 +1170,7 @@ const ghidraCParserLimitRefusal = (
   context: AnalysisErrorOptions,
 ): AnalysisResourceConstraintError | undefined => {
   if (
-    failure.kind !== "remote" ||
+    !isGhidraRemoteFailure(failure) ||
     !isGhidraCParserLimitCode(failure.remoteCode)
   )
     return undefined;
@@ -1310,9 +1330,8 @@ const projectSigkill = (
   },
 ): AnalysisError | undefined => {
   if (
-    (failure.kind !== "start" &&
-      failure.kind !== "process" &&
-      failure.kind !== "protocol") ||
+    (!isGhidraStartFailure(failure) &&
+      !isGhidraProcessOrProtocolFailure(failure)) ||
     failure.diagnostics.exit_signal !== "SIGKILL"
   )
     return undefined;
@@ -1321,7 +1340,7 @@ const projectSigkill = (
     failure.diagnostics.memory_cgroup,
   );
   if (
-    (failure.kind === "process" || failure.kind === "protocol") &&
+    isGhidraProcessOrProtocolFailure(failure) &&
     failure.diagnostics.stop_requested === false &&
     cgroup.success &&
     cgroup.data.oom_kill_after > cgroup.data.oom_kill_before
@@ -1447,8 +1466,7 @@ const exitedProviderMessage = (
   health: ProviderOperationHealth | undefined,
   source: GhidraSessionSource,
 ): string | undefined => {
-  if (failure.kind !== "process" && failure.kind !== "protocol")
-    return undefined;
+  if (!isGhidraProcessOrProtocolFailure(failure)) return undefined;
   if (
     health === undefined ||
     providerRetryAction(health.state) !== "restart_provider"
