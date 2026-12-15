@@ -20,6 +20,7 @@ import {
   type JavaScriptRuntime,
 } from "../domain/runtimeVersion.js";
 import {
+  findExecutableOnPath,
   posixPathCandidates,
   windowsPathCandidates,
 } from "../process/executableSearch.js";
@@ -49,6 +50,12 @@ import {
   installedReaPackageEvidence,
   removedNpxReaScript,
 } from "./InstalledReaPackage.js";
+
+/** A runtime admitted for this setup operation, not a new ownership rule. */
+export interface ClientRegistrationExpectation {
+  readonly executable: string;
+  readonly runtime: JavaScriptRuntime["id"];
+}
 
 /** Package runners recognized for invocation guidance and legacy registrations. */
 type PackageRunner = "npx" | "bunx";
@@ -143,7 +150,7 @@ export const defaultClientRegistrationBlocker = (
   environment: Readonly<NodeJS.ProcessEnv>,
 ): string | undefined => {
   if (command.length === 0)
-    return "REA could not determine persistent paths for the current runtime and REA entrypoint. Run the installed REA CLI from outside the session directory, then retry.";
+    return "REA could not determine persistent paths for the selected runtime and REA entrypoint. Make the runtime available on PATH and run the installed REA CLI from outside the session directory, then retry.";
   if (platform === "win32")
     return packagePrivateLauncherBlocker(
       command,
@@ -152,26 +159,55 @@ export const defaultClientRegistrationBlocker = (
   return undefined;
 };
 
-/** Bind the selected REA entrypoint to the runtime already executing setup. */
+const resolveRuntimeExecutable = (
+  runtime: JavaScriptRuntime["id"],
+  currentExecPath: string,
+  environment: Readonly<NodeJS.ProcessEnv>,
+  platform: NodeJS.Platform,
+): string | undefined => {
+  if (runtime === javaScriptRuntime(process.versions).id) {
+    return currentExecPath;
+  }
+  return findExecutableOnPath(runtime, environment, platform);
+};
+
+/** Bind the selected REA entrypoint to the chosen installed runtime. */
 export const currentClientRegistrationCommand = (
   selection: {
     readonly platform?: NodeJS.Platform;
     readonly entrypointPath?: string | undefined;
     readonly environment?: Readonly<NodeJS.ProcessEnv>;
+    readonly runtime?: "node" | "bun" | undefined;
   } = {},
 ): readonly string[] => {
-  // The registration names this process's runtime, so it defaults to this host.
+  // Omitting a selection preserves the runtime of this host.
   const platform = selection.platform ?? HOST_PLATFORM.platform;
   const environment = selection.environment ?? process.env;
   const entrypointPath = Object.hasOwn(selection, "entrypointPath")
     ? selection.entrypointPath
     : CURRENT_ENTRYPOINT_PATH;
   if (entrypointPath === undefined || entrypointPath.length === 0) return [];
-  const managed = managedClientLauncher(entrypointPath, environment, platform);
-  if (managed !== undefined) return aubeShimRegistration(managed);
-  const runtime = registrationRuntimePath(
+  const currentRuntime = javaScriptRuntime(process.versions).id;
+  const targetRuntime = selection.runtime ?? currentRuntime;
+  // A managed shim binds this process's runtime, so it applies only when no other runtime was chosen.
+  if (targetRuntime === currentRuntime) {
+    const managed = managedClientLauncher(
+      entrypointPath,
+      environment,
+      platform,
+    );
+    if (managed !== undefined) return aubeShimRegistration(managed);
+  }
+  const selectedExecutable = resolveRuntimeExecutable(
+    targetRuntime,
     process.execPath,
-    javaScriptRuntime(process.versions).id,
+    environment,
+    platform,
+  );
+  if (selectedExecutable === undefined) return [];
+  const runtime = registrationRuntimePath(
+    selectedExecutable,
+    targetRuntime,
     environment,
     platform,
   );
@@ -397,6 +433,7 @@ export type ClientRegistrationCommandIdentity = "owned" | "foreign" | "unknown";
 const entrypointIdentity = (
   candidate: string,
   current: string,
+  runtime: JavaScriptRuntime["id"] = javaScriptRuntime(process.versions).id,
 ): ClientRegistrationCommandIdentity => {
   if (!isAbsolute(candidate) || !isAbsolute(current)) return "unknown";
   if (candidate === current) return "owned";
@@ -405,7 +442,7 @@ const entrypointIdentity = (
   // The comparison resolves paths on this host's filesystem.
   if (
     HOST_PLATFORM.platform !== "win32" &&
-    javaScriptRuntime(process.versions).id === "bun" &&
+    runtime === "bun" &&
     [candidate, current].some(hasParentTraversal)
   )
     return "unknown";
@@ -752,6 +789,7 @@ export interface ClientRegistrationCommandLookup {
    * (for example Qwen `${PATH}`), so this process cannot name the launcher.
    */
   readonly unresolvedPath?: boolean;
+  readonly expectedRuntime?: ClientRegistrationExpectation;
 }
 
 /** Parse package identity once, retaining exact source spelling and version facts. */
@@ -839,7 +877,10 @@ const inspectDirectRegistrationCommand = (
   const managed = registeredAubeShim(command);
   if (managed !== undefined)
     return inspectManagedShimCommand(managed, currentCommandPath);
-  if (command.length === 3 && command[2] === "mcp") {
+  if (
+    command.length === 3 &&
+    (command[2] === "mcp" || command[2] === "--mcp")
+  ) {
     const interpreter = command[0] ?? "";
     const entrypoint = command[1] ?? "";
     if (!isAbsolute(interpreter) || !isAbsolute(entrypoint))
@@ -857,7 +898,8 @@ const inspectDirectRegistrationCommand = (
       };
     const interpreterIdentity = entrypointIdentity(
       interpreter,
-      process.execPath,
+      lookup.expectedRuntime?.executable ?? process.execPath,
+      lookup.expectedRuntime?.runtime,
     );
     if (interpreterIdentity !== "owned") {
       if (!currentPathAvailable)
@@ -889,20 +931,30 @@ const inspectDirectRegistrationCommand = (
     }
     // The proven current runtime owns script selection: Node normalizes argv,
     // while Bun follows native traversal through symlink/.. on POSIX.
-    const selectedEntrypoint = normalizeEntrypointPath(entrypoint);
+    const selectedEntrypoint = normalizeEntrypointPath(
+      entrypoint,
+      lookup.expectedRuntime?.runtime,
+    );
     return {
       launch: "runtime_script",
       ...(selectedEntrypoint === undefined || !currentPathAvailable
         ? { identity: "unknown" }
         : entrypointOwnership(
-            entrypointIdentity(selectedEntrypoint, currentCommandPath),
+            entrypointIdentity(
+              selectedEntrypoint,
+              currentCommandPath,
+              lookup.expectedRuntime?.runtime,
+            ),
             selectedEntrypoint,
           )),
       entrypoint: selectedEntrypoint,
       package: undefined,
     };
   }
-  if (command.length === 2 && command[1] === "mcp") {
+  if (
+    command.length === 2 &&
+    (command[1] === "mcp" || command[1] === "--mcp")
+  ) {
     const executable = command[0] ?? "";
     if (executable === PRODUCT_IDENTITY.cliBinary) {
       if (lookup.unresolvedPath === true)

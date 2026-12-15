@@ -1,3 +1,6 @@
+import { admitSetupRuntime } from "./SetupRuntimeAdmission.js";
+import { ok, err } from "../domain/result.js";
+import { validateSetupPythonExecutable } from "./SetupPythonEnvironment.js";
 import { omitEnvironmentSettings } from "../process/snapshotEnvironment.js";
 import { userConfigRegistrationFallback } from "./UserConfigurationLocation.js";
 import { HOST_PLATFORM } from "../platform/HostPlatform.js";
@@ -19,7 +22,9 @@ import {
   defaultClientRegistrationBlocker,
 } from "./ClientRegistrationIdentity.js";
 import {
+  javaScriptRuntime,
   SUPPORTED_NODE_VERSION_PROSE,
+  supportsJavaScriptRuntime,
   supportsNodeVersion,
 } from "../domain/runtimeVersion.js";
 import {
@@ -83,11 +88,13 @@ const setupRegistration = (
   platform: NodeJS.Platform,
   homeDirectory: string,
   environment: Readonly<NodeJS.ProcessEnv>,
+  runtime?: "node" | "bun",
 ): Pick<SetupHost, "registrationCommand" | "registrationCommandBlocker"> => {
   const registrationCommand = currentClientRegistrationCommand({
     platform,
     entrypointPath: CURRENT_ENTRYPOINT_PATH,
     environment,
+    runtime,
   });
   const registrationCommandBlocker = defaultClientRegistrationBlocker(
     registrationCommand,
@@ -118,17 +125,33 @@ export const filterClientsNeedingConfigure = async (
   return detectedClients.filter((_, index) => needs[index]);
 };
 
-/** Refuse a Node.js runtime REA does not support before any setup work. */
-export const hostRemediation = (host: SetupHost): string | undefined =>
-  supportsNodeVersion(host.nodeVersion)
+/** Refuse a JavaScript runtime REA does not support before any setup work. */
+export const hostRemediation = (host: SetupHost): string | undefined => {
+  const runtime =
+    host.runtime ??
+    (host.nodeVersion.length > 0
+      ? javaScriptRuntime({
+          node: host.nodeVersion,
+          bun: process.versions.bun,
+        })
+      : undefined);
+  if (runtime !== undefined && supportsJavaScriptRuntime(runtime)) {
+    return undefined;
+  }
+  return supportsNodeVersion(host.nodeVersion)
     ? undefined
     : `Install ${SUPPORTED_NODE_VERSION_PROSE} and rerun setup.`;
+};
 
 /** Production setup effects for Hopper, agent configuration, and the canonical skill directory. */
 export const systemSetupHost = (
   selectedDoctorHost: DoctorHost | undefined = undefined,
   environment: Readonly<NodeJS.ProcessEnv> = process.env,
   savedDefaults?: ReadonlySet<string>,
+  options?: {
+    readonly runtime?: "node" | "bun" | undefined;
+    readonly runtimeDiscoveryTimeoutMs?: number | undefined;
+  },
 ): SetupHost => {
   const doctorHost =
     selectedDoctorHost ??
@@ -162,7 +185,12 @@ export const systemSetupHost = (
       await linuxHopperHost.close?.();
     },
   };
-  const registration = setupRegistration(platform, homeDirectory, environment);
+  const registration = setupRegistration(
+    platform,
+    homeDirectory,
+    environment,
+    options?.runtime,
+  );
   const cleanup = new SetupCleanupOwner([
     macCleanup,
     {
@@ -185,10 +213,32 @@ export const systemSetupHost = (
     skillDestinations: (clientIds) =>
       skillDestinations(homeDirectory, clientIds, environment, platform),
     ...registration,
+    runtime: javaScriptRuntime(process.versions),
+    admitRegistrationRuntime: async (signal) => {
+      const selected = options?.runtime;
+      if (
+        selected === undefined ||
+        selected === javaScriptRuntime(process.versions).id
+      )
+        return ok(undefined);
+      const executable = registration.registrationCommand[0];
+      if (executable === undefined)
+        return err({
+          remediation:
+            registration.registrationCommandBlocker ??
+            "Make the selected runtime available on PATH, then retry setup.",
+        });
+      return admitSetupRuntime(executable, selected, environment, {
+        signal,
+        timeoutMs: options?.runtimeDiscoveryTimeoutMs,
+      });
+    },
     nodeVersion: process.versions.node,
     macosVersion: () => doctorHost.macosVersion(),
     linuxDistribution,
     close: () => cleanup.close(),
+    validatePythonExecutable: (path) =>
+      Promise.resolve(validateSetupPythonExecutable(path, platform)),
     initialSetupState: async (
       scope?: DoctorScope,
     ): Promise<SetupInitialState> => {
@@ -354,7 +404,25 @@ export const systemSetupHost = (
         undefined,
         resources,
       ),
-    doctor: (scope) => runDoctor(undefined, doctorHost, scope),
+    doctor: (scope, expectedRuntime) =>
+      runDoctor(
+        undefined,
+        expectedRuntime === undefined ||
+          doctorHost.clientRegistrations === undefined
+          ? doctorHost
+          : {
+              ...doctorHost,
+              clientRegistrations: (clients, settings, owned, observe) =>
+                doctorHost.clientRegistrations!(
+                  clients,
+                  settings,
+                  owned,
+                  observe,
+                  expectedRuntime,
+                ),
+            },
+        scope,
+      ),
     desktopBuild: desktopBuildHost(doctorHost, environment, resources),
   };
 };

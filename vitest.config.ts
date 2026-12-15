@@ -88,6 +88,7 @@ const PROJECT_POLICIES = {
     // Service tests use recording ports and own no process-global state. Share
     // their module graph so file startup does not dominate the lane.
   },
+  "services-isolated": { pool: "forks" as const, maxWorkers: MAX_TEST_WORKERS },
   adapters: { pool: "forks" as const, maxWorkers: MAX_TEST_WORKERS },
   composition: {
     pool: "forks" as const,
@@ -104,6 +105,11 @@ const PROJECT_POLICIES = {
     // The shared source/contract graph also needs transient schema/help space.
     // Ordinary CI exhausted 384 MiB after earlier files warmed that graph.
     // Use the measured 512 MiB budget with the same bounded concurrency.
+    execArgv: ["--max-old-space-size=512"],
+  },
+  "cli-isolated": {
+    pool: "forks" as const,
+    maxWorkers: MAX_TEST_WORKERS,
     execArgv: ["--max-old-space-size=512"],
   },
   "process-boundary": {
