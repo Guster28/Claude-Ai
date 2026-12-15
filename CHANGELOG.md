@@ -4,6 +4,8 @@
 
 ### Features
 
+- Find Ghidra type and field references, including defined enum values and signed/unsigned bit-field reads and writes, with source labels and partial coverage. [#17095](https://github.com/morluto/rea/pull/17095). Thanks @mvanhorn. Bind page cursors to the target, analysis profile and observed rows, and preserve completed observations and unexamined coverage on cancellation. Include typedef-backed stored fields and their incoming references. Allow cursor continuation across equivalent one-shot CLI analyses. Traverse nested fields within the representative first array element.
+
 - Reuse completed per-source JavaScript analysis within an investigation scope, preserving input-specific facts and transfer budgets. Skip oversized cache entries before encoding and serialize cache writes with cleanup. Fit graph facts before parent retention admission while preserving source omissions, tied ceiling attribution, and independent cache entries. [#19315](https://github.com/morluto/rea/pull/19315). Thanks @xu91102.
 
 - Inspect and extract Linux ROMFS images offline, preserving file identity and recognizing valid images whose data resembles a tar header. [#15138](https://github.com/morluto/rea/pull/15138). Thanks @mvanhorn. Accept verified zero-filled image alignment padding while retaining other coverage failures. Retain malformed hardlink offsets with unknown coverage and keep unrelated entries.
