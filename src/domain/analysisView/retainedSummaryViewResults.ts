@@ -67,6 +67,7 @@ import { nativeValueTraceSummaryViewResultSchema } from "./summarySchemas/native
 import { nugetNupkgSummaryViewResultSchema } from "./summarySchemas/nugetNupkgSummarySchema.js";
 import { objdumpSummaryViewResultSchema } from "./summarySchemas/objdumpSummarySchema.js";
 import { ociImageLayoutSummaryViewResultSchema } from "./summarySchemas/ociImageLayoutSummarySchema.js";
+import { otlpTraceSummaryViewResultSchema } from "./summarySchemas/otlpTraceSummarySchema.js";
 import { pcapCaptureSummaryViewResultSchema } from "./summarySchemas/pcapCaptureSummarySchema.js";
 import { peImportsSummaryViewResultSchema } from "./summarySchemas/peImportsSummarySchema.js";
 import { peResourcesSummaryViewResultSchema } from "./summarySchemas/peResourcesSummarySchema.js";
@@ -190,6 +191,7 @@ const retainedSummaryViewResultSchemas = {
   recover_protobuf_descriptors: protobufDescriptorsSummaryViewResultSchema,
   inventory_managed_features: managedFeatureInventorySummaryViewResultSchema,
   inspect_oci_image_layout: ociImageLayoutSummaryViewResultSchema,
+  inspect_otlp_trace: otlpTraceSummaryViewResultSchema,
   // Instruction references are paged only; the parent has no summary view.
   inspect_native_instruction: null,
   read_bytes: nativeByteReadSummaryViewResultSchema,
