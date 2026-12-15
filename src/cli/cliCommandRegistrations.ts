@@ -134,6 +134,10 @@ export const CLI_COMMAND_REGISTRATIONS = {
     () => import("./yaraCommands.js"),
     "registerYaraCommands",
   ),
+  floss: cliRegistrarWithEnvironment(
+    () => import("./flossCommands.js"),
+    "registerFlossCommands",
+  ),
   erlang: cliRegistrar(
     () => import("./erlangCommands.js"),
     "registerErlangCommands",
@@ -369,6 +373,7 @@ const CLI_FAMILY_REGISTRATIONS: {
     "vsixPackage",
     "ociImageLayout",
     "yara",
+    "floss",
     "erlang",
     "v8CodeCache",
     "mavenGradleMetadata",
