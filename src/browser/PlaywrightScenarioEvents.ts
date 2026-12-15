@@ -57,6 +57,7 @@ interface EventCaptureOptions {
   readonly ownsContext?: boolean;
   /** Discover popups for storage coverage even when no event family is selected. */
   readonly trackPopupDiscovery?: boolean;
+  readonly onPopupDiscovered?: (page: Page) => void;
   readonly enabled: ReadonlySet<EventName>;
   readonly secrets: BrowserScenarioSecrets;
   readonly network?: BrowserNetworkContentSelection;
@@ -133,8 +134,13 @@ export class PlaywrightScenarioEvents {
   private readonly limits: BrowserScenarioCaptureLimits;
   private readonly ownsContext: boolean;
   private readonly observePopups: boolean;
+  private readonly onPopupDiscovered: ((page: Page) => void) | undefined;
   private discoveredPopup = false;
   private pages = new WeakSet<Page>();
+  private readonly consoleDeliveries = new WeakMap<
+    ConsoleMessage,
+    { page: number; context: number }
+  >();
   private readonly incompleteFamilies = new Set<EventName>();
   private readonly network: PlaywrightScenarioNetwork | undefined;
   private stopNetwork: (() => void) | undefined;
@@ -160,12 +166,28 @@ export class PlaywrightScenarioEvents {
     this.ownsContext = options.ownsContext === true;
     this.observePopups =
       this.enabled.size > 0 || options.trackPopupDiscovery === true;
+    this.onPopupDiscovered = options.onPopupDiscovered;
     this.pages.add(options.page);
     if (this.ownsContext && this.observePopups) {
       const context = options.context ?? options.page.context();
       const onPage = (page: Page) => this.popup(page);
       context.on("page", onPage);
       this.retainListener(context, () => context.off("page", onPage));
+    }
+    if (this.ownsContext && this.enabled.has("console")) {
+      const context =
+        options.context ??
+        (typeof options.page.context === "function"
+          ? options.page.context()
+          : undefined);
+      if (context !== undefined) {
+        const onContextConsole = (message: ConsoleMessage) =>
+          this.console(message, "context");
+        context.on("console", onContextConsole);
+        this.retainListener(context, () =>
+          context.off("console", onContextConsole),
+        );
+      }
     }
     if (this.enabled.has("network")) {
       const context = options.context ?? options.page.context();
@@ -782,7 +804,8 @@ export class PlaywrightScenarioEvents {
     }
 
     if (this.enabled.has("console")) {
-      const onConsole = (message: ConsoleMessage) => this.console(message);
+      const onConsole = (message: ConsoleMessage) =>
+        this.console(message, "page");
       page.on("console", onConsole);
       this.retainListener(page, () => page.off("console", onConsole));
     }
@@ -840,7 +863,18 @@ export class PlaywrightScenarioEvents {
     return this.secrets.sanitizeUrl(value);
   }
 
-  private console(message: ConsoleMessage): void {
+  private console(message: ConsoleMessage, source: "page" | "context"): void {
+    let counts = this.consoleDeliveries.get(message);
+    if (counts === undefined) {
+      counts = { page: 0, context: 0 };
+      this.consoleDeliveries.set(message, counts);
+    }
+    const duplicate =
+      source === "page"
+        ? counts.page < counts.context
+        : counts.context < counts.page;
+    counts[source] += 1;
+    if (duplicate) return;
     const rawText = message.text();
     const location = message.location();
     if (!this.admitText("console", rawText, location.url, message.type()))
@@ -938,6 +972,7 @@ export class PlaywrightScenarioEvents {
   private popup(page: Page): void {
     if (this.pages.has(page)) return;
     this.discoveredPopup = true;
+    this.onPopupDiscovered?.(page);
     if (this.enabled.size === 0 || !this.admitOwner("popup-opened")) return;
     this.pages.add(page);
     for (const family of [
