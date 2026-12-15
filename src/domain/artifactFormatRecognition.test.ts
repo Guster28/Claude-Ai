@@ -63,6 +63,20 @@ import { LUA_BYTECODE_RECOGNITION_BYTES } from "./luaBytecode.js";
 
 const AMIGA_CODE = Buffer.from([0x4e, 0x75, 0x00, 0x00]);
 
+/** A Prefetch header carrying only what recognition reads: the generation
+ * DWORD and the "SCCA" signature, or a "MAM" container version byte. */
+const prefetchRecognitionBytes = (mam = false): Buffer => {
+  const bytes = Buffer.alloc(512);
+  if (mam) {
+    Buffer.from("MAM", "ascii").copy(bytes, 0);
+    bytes[3] = 4;
+    return bytes;
+  }
+  bytes.writeUInt32LE(23, 0);
+  Buffer.from("SCCA", "ascii").copy(bytes, 4);
+  return bytes;
+};
+
 /** A classic iNES header declaring one 16 KiB PRG bank, with no bank bytes. */
 const headerOnlyInes = (): Buffer => {
   const bytes = Buffer.alloc(16);
@@ -160,6 +174,19 @@ it("recognizes a Nintendo 64 ROM in every byte order", () => {
     const encoded = n64RomImage({ order }).encoded;
     expect(recognize(encoded)).toMatchObject(recognizedFormat("n64-rom"));
   }
+});
+
+it("recognizes a Prefetch header and its MAM container by signature", () => {
+  // The `SCCA` signature identifies an uncompressed header; a `MAM` prefix is
+  // the wrapped container. Both belong to the same format, and coverage does
+  // not require reading past these bytes.
+  for (const bytes of [
+    prefetchRecognitionBytes(),
+    prefetchRecognitionBytes(true),
+  ])
+    expect(recognize(bytes)).toMatchObject(
+      recognizedFormat("windows-prefetch"),
+    );
 });
 
 it("refuses an odd or implausible Nintendo 64 image and still names an oversized one", () => {

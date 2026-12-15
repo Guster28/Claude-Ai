@@ -98,6 +98,7 @@ import {
   iso9660EntryMetadataSchema,
   iso9660MetadataSchema,
   ntfsMftMetadataSchema,
+  prefetchMetadataSchema,
   systemdJournalMetadataSchema,
 } from "./formatMetadata/androidAndSystemMetadata.js";
 import {
@@ -177,6 +178,7 @@ export const artifactFormatMetadataSchema = z.discriminatedUnion("kind", [
   uf2MetadataSchema,
   uf2RegionMetadataSchema,
   ntfsMftMetadataSchema,
+  prefetchMetadataSchema,
   systemdJournalMetadataSchema,
   auditdLogMetadataSchema,
   kubernetesAuditLogMetadataSchema,
@@ -450,6 +452,8 @@ const declarationsByKind: {
     "Its familyID and addresses are in its path, family_name is REA's label for the familyID, and its block counts and positions are layout; content comparison covers its bytes.",
   "ntfs-mft":
     "Its fields come from the file's own FILE record headers and resident file-name attributes, which content comparison covers.",
+  "windows-prefetch":
+    "Its fields come from the Prefetch header's own bytes, which content comparison covers.",
   "systemd-journal":
     "Its fields come from the file's own header and object headers, which content comparison covers.",
   "auditd-log":
