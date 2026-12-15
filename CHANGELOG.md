@@ -292,6 +292,8 @@
 
 - Verify that desktop seed archive entries can be scanned before exporting a bundle with declared secrets. [#15242](https://github.com/morluto/rea/pull/15242). Thanks @Adolanium.
 
+- Keep the Termux browser check from waiting for package configuration input and accept Android builds of Node.js supported by REA. Build the Termux runtime within the existing heap limit and stage the CLI and MCP entries without a native bundler.
+
 - Keep oversized decoded Android strings available through retained pages, including the final selected string, with accurate byte-limit and continuation facts. [#18609](https://github.com/morluto/rea/pull/18609). Thanks @ShuaixinHuang01.
 
 - Check complete Android reference Evidence through the CLI and MCP when the default result budget would return a summary.
