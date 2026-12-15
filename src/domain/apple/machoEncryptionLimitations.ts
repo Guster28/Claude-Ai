@@ -82,6 +82,18 @@ const unestablishedMapping = (program: MachoProgramInput): string | undefined =>
         ? `${program.engine} loaded the universal container and selected this slice itself`
         : program.reason;
 
+/**
+ * Whether a provider's program for a Mach-O target uses the analyzed slice's
+ * declared, unrebased VM addresses. This is the one decision behind the
+ * ciphertext VM ranges, Ghidra's LC_MAIN hint and a provider's
+ * `imageDeclaredAddresses`; other targets have no such slice.
+ */
+export const machoProgramKeepsDeclaredAddresses = (
+  target: BinaryTarget,
+  program: MachoProgramInput,
+): boolean =>
+  machoTargetSliceOffset(target) !== undefined &&
+  unestablishedMapping(program) === undefined;
 /** Why the slice a program holds is unknown, for a file with several slices. */
 const unestablishedSlice = (program: MachoProgramInput): string =>
   program.kind === "rea-universal-container"
